@@ -1,6 +1,6 @@
 {
   "name": "bun-manage-workspace",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bun Multi-Workspace CLI: catalog updater, graph-aware script runner with cache, graph diagnostics",
   "type": "module",
   "bin": {
