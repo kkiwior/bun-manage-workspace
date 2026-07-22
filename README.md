@@ -128,9 +128,7 @@ bun run src/cli.ts --help
 
 ## Publishing
 
-Publishing is handled by GitHub Actions: bump `version` in `package.json`,
-push a tag `v*`, and the workflow runs the test suite and publishes to npm
-with provenance (requires the `NPM_TOKEN` secret).
+Publishing is handled by GitHub Actions via npm 
 
 ## License
 
