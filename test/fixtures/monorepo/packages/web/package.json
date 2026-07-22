@@ -1,0 +1,13 @@
+{
+  "name": "@fx/web",
+  "version": "1.0.0",
+  "devDependencies": {
+    "@fx/utils": "workspace:~"
+  },
+  "peerDependencies": {
+    "@fx/core": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun ../../build.js"
+  }
+}

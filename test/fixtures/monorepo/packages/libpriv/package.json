@@ -1,0 +1,11 @@
+{
+  "name": "@fx/private",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@fx/core": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun ../../build.js"
+  }
+}

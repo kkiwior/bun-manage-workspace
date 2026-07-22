@@ -1,0 +1,7 @@
+{
+  "name": "objform-root",
+  "private": true,
+  "workspaces": {
+    "packages": ["libs/*"]
+  }
+}

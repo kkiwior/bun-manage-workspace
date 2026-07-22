@@ -1,0 +1,31 @@
+{
+  "name": "bun-manage-workspace",
+  "version": "0.1.0",
+  "description": "Bun Multi-Workspace CLI: catalog updater, graph-aware script runner with cache, graph diagnostics",
+  "type": "module",
+  "bin": {
+    "bun-manage-workspace": "./src/cli.ts",
+    "bmw": "./src/cli.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "bmw": "bun run src/cli.ts"
+  },
+  "keywords": [
+    "bun",
+    "workspaces",
+    "monorepo",
+    "catalogs",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bun": "^1.3.14"
+  }
+}

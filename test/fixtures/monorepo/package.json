@@ -1,0 +1,13 @@
+{
+  "name": "fx-root",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "catalog": {
+    "react": "^18.2.0"
+  },
+  "catalogs": {
+    "tools": {
+      "typescript": "^5.4.0"
+    }
+  }
+}

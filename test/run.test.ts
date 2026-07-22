@@ -1,0 +1,192 @@
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { join } from "node:path";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+const MONOREPO = join(import.meta.dir, "fixtures", "monorepo");
+const pkgDir = (name: string) => join(MONOREPO, "packages", name);
+
+let tmp: string;
+let logPath: string;
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "bmw-run-"));
+  logPath = join(tmp, "build.log");
+});
+
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+async function bmw(args: string[], cwd: string) {
+  const proc = Bun.spawn(["bun", "run", CLI, ...args], {
+    cwd,
+    env: { ...process.env, BMW_FIXTURE_LOG: logPath, BMW_CACHE_DIR: join(tmp, "cache") },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
+function logLines(): string[] {
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
+}
+
+describe("bmw run — integration on the monorepo fixture", () => {
+  test("default: deps-first from cwd in topo order (diamond)", async () => {
+    const r = await bmw(["run", "build"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+  }, 30000);
+
+  test("devDependencies and peerDependencies enter the plan", async () => {
+    const r = await bmw(["run", "build"], pkgDir("web"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "web"]);
+  }, 30000);
+
+  test("--no-deps: only the cwd package", async () => {
+    const r = await bmw(["run", "build", "--no-deps"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["app"]);
+  }, 30000);
+
+  test("--dependents: deps, then cwd, then dependents (topo, no duplicates)", async () => {
+    const r = await bmw(["run", "build", "--dependents"], pkgDir("core"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "libpriv", "utils", "app", "web"]);
+    expect(r.stdout).toContain("@fx/fail");
+    expect(r.stdout).toContain("skipped");
+  }, 30000);
+
+  test("--all: all non-private packages in topo order, from any cwd", async () => {
+    const r = await bmw(["run", "build", "--all"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app", "web"]);
+  }, 30000);
+
+  test("root mode: from the workspace root builds all non-private packages", async () => {
+    const r = await bmw(["run", "build"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app", "web"]);
+  }, 30000);
+
+  test("--dry-run: prints the plan, executes nothing", async () => {
+    const r = await bmw(["run", "build", "--dry-run"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("Plan");
+    expect(r.stdout).toContain("@fx/core");
+    expect(r.stdout).toContain("@fx/app");
+    expect(logLines()).toEqual([]);
+  }, 30000);
+
+  test("fail-fast: an error in a dep aborts, cwd never runs", async () => {
+    const r = await bmw(["run", "buildfail"], pkgDir("afterfail"));
+    expect(r.code).toBe(1);
+    expect(logLines()).toEqual([]);
+    expect(r.stderr).toContain("aborted");
+  }, 30000);
+
+  test("missing script in the cwd package is an error", async () => {
+    const r = await bmw(["run", "build"], pkgDir("noscript"));
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('has no script "build"');
+  }, 30000);
+
+  test("packages without the script are skipped (note on stdout)", async () => {
+    const r = await bmw(["run", "buildfail"], pkgDir("afterfail"));
+    expect(r.stdout).toContain("@fx/core");
+    expect(r.stdout).toContain("skipped");
+  }, 30000);
+});
+
+describe("bmw run — cache", () => {
+  const touchPath = join(MONOREPO, "packages", "core", ".bmw-touch");
+
+  afterEach(() => {
+    rmSync(touchPath, { force: true });
+  });
+
+  test("second run without changes means everything from cache", async () => {
+    const first = await bmw(["run", "build"], pkgDir("app"));
+    expect(first.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+
+    rmSync(logPath, { force: true });
+    const second = await bmw(["run", "build"], pkgDir("app"));
+    expect(second.code).toBe(0);
+    expect(logLines()).toEqual([]);
+    expect(second.stdout).toContain("cache");
+    expect(second.stdout).not.toContain("bun run build");
+  }, 30000);
+
+  test("a change in a dep invalidates it and its dependents", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    rmSync(logPath, { force: true });
+
+    writeFileSync(touchPath, "change in core");
+    const r = await bmw(["run", "build"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+  }, 30000);
+
+  test("a change only in utils: core from cache, utils and app rebuilt", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    rmSync(logPath, { force: true });
+
+    const utilsTouch = join(MONOREPO, "packages", "utils", ".bmw-touch");
+    writeFileSync(utilsTouch, "change");
+    try {
+      const r = await bmw(["run", "build"], pkgDir("app"));
+      expect(r.code).toBe(0);
+      expect(logLines()).toEqual(["utils", "app"]);
+      expect(r.stdout).toContain("@fx/core — unchanged (cache)");
+    } finally {
+      rmSync(utilsTouch, { force: true });
+    }
+  }, 30000);
+
+  test("--no-cache skips reads but refreshes the entry", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    rmSync(logPath, { force: true });
+
+    const forced = await bmw(["run", "build", "--no-cache"], pkgDir("app"));
+    expect(forced.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+
+    rmSync(logPath, { force: true });
+    const after = await bmw(["run", "build"], pkgDir("app"));
+    expect(after.code).toBe(0);
+    expect(logLines()).toEqual([]);
+  }, 30000);
+
+  test("--dry-run shows cache hits", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    const r = await bmw(["run", "build", "--dry-run"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("@fx/core (cache)");
+    expect(r.stdout).toContain("@fx/app (cache)");
+  }, 30000);
+
+  test("a change outside the plan does not invalidate the plan cache", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    rmSync(logPath, { force: true });
+
+    const webTouch = join(MONOREPO, "packages", "web", ".bmw-touch");
+    writeFileSync(webTouch, "change");
+    try {
+      const r = await bmw(["run", "build"], pkgDir("app"));
+      expect(r.code).toBe(0);
+      expect(logLines()).toEqual([]);
+    } finally {
+      rmSync(webTouch, { force: true });
+    }
+  }, 30000);
+});

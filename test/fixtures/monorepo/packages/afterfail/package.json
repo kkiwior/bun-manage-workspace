@@ -1,0 +1,10 @@
+{
+  "name": "@fx/afterfail",
+  "version": "1.0.0",
+  "dependencies": {
+    "@fx/fail": "workspace:*"
+  },
+  "scripts": {
+    "buildfail": "bun ../../build.js"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@fx/noscript",
+  "version": "1.0.0",
+  "dependencies": {
+    "@fx/core": "workspace:*"
+  }
+}

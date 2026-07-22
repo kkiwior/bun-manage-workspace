@@ -1,0 +1,10 @@
+{
+  "name": "@fx/utils",
+  "version": "1.0.0",
+  "dependencies": {
+    "@fx/core": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun ../../build.js"
+  }
+}
