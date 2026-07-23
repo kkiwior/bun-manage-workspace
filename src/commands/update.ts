@@ -72,9 +72,11 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
           console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — not found in the registry`);
           return null;
         }
-        return computeCandidate(entry.catalog, entry.name, entry.spec, meta, {
+        const candidate = computeCandidate(entry.catalog, entry.name, entry.spec, meta, {
           latest: opts.latest ?? false,
         });
+        if (candidate) candidate.container = entry.container;
+        return candidate;
       } catch (e) {
         console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — ${(e as Error).message}`);
         return null;
@@ -112,7 +114,12 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
 
   await applyUpdates(
     ws.rootManifestPath,
-    selected.map((c) => ({ catalog: c.catalog, name: c.name, newSpec: c.newSpec })),
+    selected.map((c) => ({
+      container: c.container ?? "top",
+      catalog: c.catalog,
+      name: c.name,
+      newSpec: c.newSpec,
+    })),
   );
   console.log(
     `\n${green(sym.ok)} Updated ${bold(String(selected.length))} ${selected.length === 1 ? "entry" : "entries"} in ${dim(ws.rootManifestPath)}`,

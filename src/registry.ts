@@ -39,6 +39,7 @@ export async function fetchMetadata(
 }
 
 export interface UpdateCandidate {
+  container?: "top" | "workspaces";
   catalog: string;
   name: string;
   currentSpec: string;

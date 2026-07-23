@@ -1,12 +1,16 @@
 export const DEFAULT_CATALOG = "";
 
+export type CatalogContainer = "top" | "workspaces";
+
 export interface CatalogEntry {
+  container: CatalogContainer;
   catalog: string;
   name: string;
   spec: string;
 }
 
 export interface CatalogUpdate {
+  container: CatalogContainer;
   catalog: string;
   name: string;
   newSpec: string;
@@ -14,23 +18,45 @@ export interface CatalogUpdate {
 
 type Manifest = Record<string, unknown>;
 
+function readGroup(
+  target: unknown,
+  catalogName: string,
+  container: CatalogContainer,
+  entries: CatalogEntry[],
+  seen: Set<string>,
+): void {
+  if (!target || typeof target !== "object") return;
+  for (const [name, spec] of Object.entries(target as Record<string, unknown>)) {
+    if (typeof spec !== "string") continue;
+    const key = `${catalogName}${name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push({ container, catalog: catalogName, name, spec });
+  }
+}
+
+function readContainer(
+  container: CatalogContainer,
+  source: unknown,
+  entries: CatalogEntry[],
+  seen: Set<string>,
+): void {
+  if (!source || typeof source !== "object") return;
+  const manifest = source as Manifest;
+  readGroup(manifest.catalog, DEFAULT_CATALOG, container, entries, seen);
+  const catalogs = manifest.catalogs;
+  if (!catalogs || typeof catalogs !== "object") return;
+  for (const [rawName, group] of Object.entries(catalogs as Record<string, unknown>)) {
+    const catalogName = rawName.trim() === "" ? DEFAULT_CATALOG : rawName;
+    readGroup(group, catalogName, container, entries, seen);
+  }
+}
+
 export function readCatalogs(rootManifest: Manifest): CatalogEntry[] {
   const entries: CatalogEntry[] = [];
-  const catalog = rootManifest.catalog;
-  if (catalog && typeof catalog === "object") {
-    for (const [name, spec] of Object.entries(catalog as Record<string, unknown>)) {
-      if (typeof spec === "string") entries.push({ catalog: DEFAULT_CATALOG, name, spec });
-    }
-  }
-  const catalogs = rootManifest.catalogs;
-  if (catalogs && typeof catalogs === "object") {
-    for (const [catalogName, group] of Object.entries(catalogs as Record<string, unknown>)) {
-      if (!group || typeof group !== "object") continue;
-      for (const [name, spec] of Object.entries(group as Record<string, unknown>)) {
-        if (typeof spec === "string") entries.push({ catalog: catalogName, name, spec });
-      }
-    }
-  }
+  const seen = new Set<string>();
+  readContainer("top", rootManifest, entries, seen);
+  readContainer("workspaces", rootManifest.workspaces, entries, seen);
   return entries;
 }
 
@@ -48,17 +74,23 @@ export async function applyUpdates(
   const manifest = JSON.parse(text) as Manifest;
 
   for (const u of updates) {
+    const where = u.container === "workspaces" ? "workspaces." : "";
+    const container =
+      u.container === "workspaces" ? (manifest.workspaces as Manifest | undefined) : manifest;
+    if (!container) {
+      throw new Error(`No "workspaces" object in the root package.json`);
+    }
     if (u.catalog === DEFAULT_CATALOG) {
-      const catalog = manifest.catalog as Record<string, string> | undefined;
+      const catalog = container.catalog as Record<string, string> | undefined;
       if (!catalog || !(u.name in catalog)) {
-        throw new Error(`No entry "${u.name}" in catalog`);
+        throw new Error(`No entry "${u.name}" in ${where}catalog`);
       }
       catalog[u.name] = u.newSpec;
     } else {
-      const catalogs = manifest.catalogs as Record<string, Record<string, string>> | undefined;
+      const catalogs = container.catalogs as Record<string, Record<string, string>> | undefined;
       const group = catalogs?.[u.catalog];
       if (!group || !(u.name in group)) {
-        throw new Error(`No entry "${u.name}" in catalogs.${u.catalog}`);
+        throw new Error(`No entry "${u.name}" in ${where}catalogs.${u.catalog}`);
       }
       group[u.name] = u.newSpec;
     }
