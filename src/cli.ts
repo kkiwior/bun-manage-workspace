@@ -27,14 +27,21 @@ ${section("Commands")}
   ${cmd("help")}             Show this help
 
 ${section("bmw run")}
-  ${dim("(default)")}        workspace deps of the cwd package (topological), then
-                   the package itself; at the workspace root — all
-                   non-private packages
-  ${flag("--dependents")}    also run packages depending on cwd (after it, topological)
+  ${dim("(default)")}        everything starts at once, but each package waits for
+                   its workspace dependencies to finish first; at the
+                   workspace root — all non-private packages
+  ${flag("--to")} <pkg>      the package and its workspace dependencies
+  ${flag("--from")} <pkg>    the package and its dependents
+  ${flag("--only")} <pkg>    just the package, no dependencies
+  ${flag("--dependents")}    also run packages depending on cwd (after it)
   ${flag("--all")}           all non-private packages, regardless of cwd
   ${flag("--no-deps")}       only the cwd package
+  ${flag("--parallel")}, ${flag("-p")}  run everything at once, without waiting for deps
   ${flag("--no-cache")}      skip cache reads (entries are still refreshed)
   ${flag("--dry-run")}       print the plan without executing (shows cache hits)
+
+  Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}) work from any cwd and can be
+  repeated to union several packages.
 
 ${section("bmw update")}
   ${dim("(default)")}        bump within existing ranges (^, ~), interactive picker
@@ -46,27 +53,42 @@ interface Parsed {
   command: string | undefined;
   positionals: string[];
   flags: Record<string, string | boolean>;
+  values: Record<string, string[]>;
 }
+
+const VALUE_FLAGS = new Set(["to", "from", "only"]);
 
 function parseArgs(argv: string[]): Parsed {
   const flags: Record<string, string | boolean> = {};
+  const values: Record<string, string[]> = {};
   const positionals: string[] = [];
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
-      if (eq === -1) flags[arg.slice(2)] = true;
-      else flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      if (VALUE_FLAGS.has(name)) {
+        const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+        if (value === undefined) {
+          throw new Error(`Flag --${name} requires a value`);
+        }
+        (values[name] ??= []).push(value);
+      } else if (eq === -1) {
+        flags[name] = true;
+      } else {
+        flags[name] = arg.slice(eq + 1);
+      }
     } else if (arg.startsWith("-") && arg.length > 1) {
       for (const ch of arg.slice(1)) flags[ch] = true;
     } else {
       positionals.push(arg);
     }
   }
-  return { command: positionals.shift(), positionals, flags };
+  return { command: positionals.shift(), positionals, flags, values };
 }
 
 async function main(): Promise<number> {
-  const { command, positionals, flags } = parseArgs(process.argv.slice(2));
+  const { command, positionals, flags, values } = parseArgs(process.argv.slice(2));
   const cwd = process.cwd();
 
   if (flags.v || flags.version || command === "version") {
@@ -92,7 +114,11 @@ async function main(): Promise<number> {
         all: flags.all === true,
         noDeps: flags["no-deps"] === true,
         noCache: flags["no-cache"] === true,
+        parallel: flags.parallel === true || flags.p === true,
         dryRun: flags["dry-run"] === true,
+        to: values.to,
+        from: values.from,
+        only: values.only,
       });
     }
     case "update":

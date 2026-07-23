@@ -39,6 +39,15 @@ function logLines(): string[] {
   return readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
 }
 
+function expectWaveOrder(actual: string[], waves: string[][]): void {
+  expect(actual.length).toBe(waves.flat().length);
+  let i = 0;
+  for (const wave of waves) {
+    expect([...actual.slice(i, i + wave.length)].sort()).toEqual([...wave].sort());
+    i += wave.length;
+  }
+}
+
 describe("bmw run — integration on the monorepo fixture", () => {
   test("default: deps-first from cwd in topo order (diamond)", async () => {
     const r = await bmw(["run", "build"], pkgDir("app"));
@@ -58,10 +67,10 @@ describe("bmw run — integration on the monorepo fixture", () => {
     expect(logLines()).toEqual(["app"]);
   }, 30000);
 
-  test("--dependents: deps, then cwd, then dependents (topo, no duplicates)", async () => {
+  test("--dependents: deps, then cwd, then dependents (topo waves, no duplicates)", async () => {
     const r = await bmw(["run", "build", "--dependents"], pkgDir("core"));
     expect(r.code).toBe(0);
-    expect(logLines()).toEqual(["core", "libpriv", "utils", "app", "web"]);
+    expectWaveOrder(logLines(), [["core"], ["libpriv", "utils"], ["app", "web"]]);
     expect(r.stdout).toContain("@fx/fail");
     expect(r.stdout).toContain("skipped");
   }, 30000);
@@ -69,13 +78,22 @@ describe("bmw run — integration on the monorepo fixture", () => {
   test("--all: all non-private packages in topo order, from any cwd", async () => {
     const r = await bmw(["run", "build", "--all"], pkgDir("app"));
     expect(r.code).toBe(0);
-    expect(logLines()).toEqual(["core", "utils", "app", "web"]);
+    expectWaveOrder(logLines(), [["core"], ["utils"], ["app", "web"]]);
   }, 30000);
 
   test("root mode: from the workspace root builds all non-private packages", async () => {
     const r = await bmw(["run", "build"], MONOREPO);
     expect(r.code).toBe(0);
-    expect(logLines()).toEqual(["core", "utils", "app", "web"]);
+    expectWaveOrder(logLines(), [["core"], ["utils"], ["app", "web"]]);
+  }, 30000);
+
+  test("independent packages run in parallel", async () => {
+    const start = performance.now();
+    const r = await bmw(["run", "buildslow", "--all"], MONOREPO);
+    const elapsed = performance.now() - start;
+    expect(r.code).toBe(0);
+    expectWaveOrder(logLines(), [["app", "web"]]);
+    expect(elapsed).toBeLessThan(1100);
   }, 30000);
 
   test("--dry-run: prints the plan, executes nothing", async () => {
@@ -94,6 +112,25 @@ describe("bmw run — integration on the monorepo fixture", () => {
     expect(r.stderr).toContain("aborted");
   }, 30000);
 
+  test("dependents of a failed package are blocked, not run", async () => {
+    const r = await bmw(["run", "buildfail", "--all"], MONOREPO);
+    expect(r.code).toBe(1);
+    expect(logLines()).toEqual([]); // afterfail never ran
+    expect(r.stdout).toContain("@fx/afterfail — skipped (dependency failed)");
+  }, 30000);
+
+  test("--parallel: runs without waiting for deps", async () => {
+    const r = await bmw(["run", "buildfail", "--parallel"], pkgDir("afterfail"));
+    expect(r.code).toBe(1); // fail still fails
+    expect(logLines()).toEqual(["afterfail"]); // but cwd ran anyway — no waiting
+  }, 30000);
+
+  test("-p is an alias for --parallel", async () => {
+    const r = await bmw(["run", "buildfail", "-p"], pkgDir("afterfail"));
+    expect(r.code).toBe(1);
+    expect(logLines()).toEqual(["afterfail"]);
+  }, 30000);
+
   test("missing script in the cwd package is an error", async () => {
     const r = await bmw(["run", "build"], pkgDir("noscript"));
     expect(r.code).toBe(1);
@@ -104,6 +141,44 @@ describe("bmw run — integration on the monorepo fixture", () => {
     const r = await bmw(["run", "buildfail"], pkgDir("afterfail"));
     expect(r.stdout).toContain("@fx/core");
     expect(r.stdout).toContain("skipped");
+  }, 30000);
+});
+
+describe("bmw run — selectors", () => {
+  test("--to builds the package and its dependencies, from any cwd", async () => {
+    const r = await bmw(["run", "build", "--to", "@fx/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--to=value form works", async () => {
+    const r = await bmw(["run", "build", "--to=@fx/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--from builds the package and its dependents", async () => {
+    const r = await bmw(["run", "build", "--from", "@fx/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expectWaveOrder(logLines(), [["utils"], ["app", "web"]]);
+  }, 30000);
+
+  test("--only builds just the package, no dependencies", async () => {
+    const r = await bmw(["run", "build", "--only", "@fx/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["utils"]);
+  }, 30000);
+
+  test("repeated selectors union the plans", async () => {
+    const r = await bmw(["run", "build", "--to", "@fx/utils", "--only", "@fx/web"], MONOREPO);
+    expect(r.code).toBe(0);
+    expectWaveOrder(logLines(), [["core"], ["utils", "web"]]);
+  }, 30000);
+
+  test("unknown package is an error", async () => {
+    const r = await bmw(["run", "build", "--to", "@fx/ghost"], MONOREPO);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("does not exist");
   }, 30000);
 });
 

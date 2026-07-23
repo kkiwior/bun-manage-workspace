@@ -35,18 +35,29 @@ Requires bun. Works inside any repository whose root `package.json` declares
 
 ### `bmw run <script> [flags]`
 
-Runs a `package.json` script across the workspace dependency graph, always in
-topological order (dependencies before dependents), sequentially, fail-fast.
+Runs a `package.json` script across the workspace dependency graph. By default
+**everything starts at once, but each package waits for its workspace
+dependencies to finish first** — a package's script spawns the moment all of
+its in-plan dependencies have completed, with no global wave barriers.
+If a package fails, everything that (transitively) depends on it is blocked
+(skipped) and the run aborts with its exit code.
 
 | Mode | What runs |
 | --- | --- |
 | default (inside a package) | all transitive workspace dependencies of the cwd package, then the package itself |
 | default (at the workspace root) | all non-private packages |
+| `--to <pkg>` | the package and its workspace dependencies (from any cwd, repeatable) |
+| `--from <pkg>` | the package and its dependents (from any cwd, repeatable) |
+| `--only <pkg>` | just the package, no dependencies (repeatable) |
 | `--dependents` | default plan plus the packages that (transitively) depend on cwd, after it |
 | `--all` | all non-private packages, regardless of cwd |
 | `--no-deps` | only the cwd package |
+| `--parallel`, `-p` | run everything at once, without waiting for dependencies |
 | `--no-cache` | skip cache reads (entries are still refreshed) |
 | `--dry-run` | print the plan without executing (shows cache hits) |
+
+Repeated selectors union: `bmw run build --to @acme/api --to @acme/web` builds
+both apps and everything they need.
 
 Packages without the script are skipped with a note. In the default
 cwd-relative mode the script must exist in the cwd package.

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { loadWorkspace, findPackageAt, type Workspace } from "../workspace.ts";
-import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, type Graph } from "../graph.ts";
+import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, reachable, topoSort, type Graph } from "../graph.ts";
 import { RunCache, cacheKey, hashPackageInputs, loadIgnorePatterns } from "../cache.ts";
 import { accent, bold, cyan, dim, gray, green, red, sym, formatDuration } from "../tui/style.ts";
 
@@ -13,6 +13,10 @@ export interface RunOptions {
   dryRun?: boolean;
   noCache?: boolean;
   cacheDir?: string;
+  parallel?: boolean;
+  to?: string[];
+  from?: string[];
+  only?: string[];
 }
 
 export interface RunStep {
@@ -28,11 +32,16 @@ interface StepInfo {
   cached: boolean;
 }
 
+interface StepResult {
+  code: number;
+  ms: number;
+}
+
 const ROOT_NAME = "(root)";
 
 export function buildPlan(
   ws: Workspace,
-  opts: Pick<RunOptions, "cwd" | "script" | "dependents" | "all" | "noDeps">,
+  opts: Pick<RunOptions, "cwd" | "script" | "dependents" | "all" | "noDeps" | "to" | "from" | "only">,
 ): RunStep[] {
   const graph: Graph = buildGraph(ws.packages);
   const cwdPkg = findPackageAt(ws, opts.cwd);
@@ -45,6 +54,25 @@ export function buildPlan(
     opts.script in ws.rootScripts
       ? { name: ROOT_NAME, dir: ws.rootDir, hasScript: true, isRoot: true }
       : null;
+
+  const selectors =
+    (opts.to?.length ?? 0) + (opts.from?.length ?? 0) + (opts.only?.length ?? 0) > 0;
+  if (selectors) {
+    const nodes = new Set<string>();
+    for (const name of opts.to ?? []) {
+      for (const n of reachable(graph, name, "deps")) nodes.add(n);
+    }
+    for (const name of opts.from ?? []) {
+      for (const n of reachable(graph, name, "dependents")) nodes.add(n);
+    }
+    for (const name of opts.only ?? []) {
+      if (!graph.packages.has(name)) {
+        throw new Error(`Package "${name}" does not exist in the workspace`);
+      }
+      nodes.add(name);
+    }
+    return topoSort(graph, nodes).map(step);
+  }
 
   if (opts.all) {
     const steps = allNonPrivate(graph).map(step);
@@ -81,13 +109,16 @@ export function buildPlan(
 
 export function validatePlan(
   ws: Workspace,
-  opts: Pick<RunOptions, "cwd" | "script" | "all" | "noDeps">,
+  opts: Pick<RunOptions, "cwd" | "script" | "all" | "noDeps" | "to" | "from" | "only">,
   plan: RunStep[],
 ): void {
-  if (opts.all) return;
-  const cwdPkg = findPackageAt(ws, opts.cwd);
-  if (cwdPkg && !(opts.script in cwdPkg.scripts)) {
-    throw new Error(`Package "${cwdPkg.name}" has no script "${opts.script}"`);
+  const selectors =
+    (opts.to?.length ?? 0) + (opts.from?.length ?? 0) + (opts.only?.length ?? 0) > 0;
+  if (!opts.all && !selectors) {
+    const cwdPkg = findPackageAt(ws, opts.cwd);
+    if (cwdPkg && !(opts.script in cwdPkg.scripts)) {
+      throw new Error(`Package "${cwdPkg.name}" has no script "${opts.script}"`);
+    }
   }
   const runnable = plan.filter((s) => s.hasScript);
   if (runnable.length === 0) {
@@ -157,6 +188,39 @@ async function withCacheInfo(
   return infos;
 }
 
+async function pump(stream: ReadableStream<Uint8Array>, prefix: string, write: (s: string) => void): Promise<void> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      write(prefix + buf.slice(0, idx) + "\n");
+      buf = buf.slice(idx + 1);
+    }
+  }
+  buf += decoder.decode();
+  if (buf) write(prefix + buf + "\n");
+}
+
+async function runStep(step: RunStep, script: string): Promise<StepResult> {
+  const start = performance.now();
+  const proc = Bun.spawn(["bun", "run", script], {
+    cwd: step.dir,
+    stdio: ["inherit", "pipe", "pipe"],
+  });
+  const prefix = `${gray(step.name)} ${gray("│")} `;
+  await Promise.all([
+    pump(proc.stdout, prefix, (s) => process.stdout.write(s)),
+    pump(proc.stderr, prefix, (s) => process.stderr.write(s)),
+  ]);
+  const code = await proc.exited;
+  return { code, ms: performance.now() - start };
+}
+
 export async function runCommand(opts: RunOptions): Promise<number> {
   const ws = await loadWorkspace(opts.cwd);
   const plan = buildPlan(ws, opts);
@@ -167,7 +231,8 @@ export async function runCommand(opts: RunOptions): Promise<number> {
       process.env.BMW_CACHE_DIR ??
       join(ws.rootDir, "node_modules", ".cache", "bmw", "run"),
   );
-  const infos = await withCacheInfo(ws, buildGraph(ws.packages), plan, opts, cache);
+  const graph = buildGraph(ws.packages);
+  const infos = await withCacheInfo(ws, graph, plan, opts, cache);
 
   if (opts.dryRun) {
     console.log(`${bold(`Plan for "${opts.script}":`)}`);
@@ -178,39 +243,75 @@ export async function runCommand(opts: RunOptions): Promise<number> {
   let ran = 0;
   let hits = 0;
   let skipped = 0;
+  let blocked = 0;
+  let firstFailure: number | null = null;
   const t0 = performance.now();
 
-  for (const { step, key, cached } of infos) {
+  const tasks = new Map<string, Promise<StepResult>>();
+
+  const gated = async (info: StepInfo): Promise<StepResult> => {
+    const { step } = info;
     if (!step.hasScript) {
       skipped++;
       console.log(`${gray(sym.skip)} ${gray(`${step.name} — no script "${opts.script}", skipped`)}`);
-      continue;
+      return { code: 0, ms: 0 };
     }
-    if (cached) {
+    if (info.cached) {
       hits++;
       console.log(`${green(sym.ok)} ${accent(step.name)} ${dim("— unchanged (cache), skipped")}`);
-      continue;
+      return { code: 0, ms: 0 };
+    }
+    if (!opts.parallel) {
+      const deps = (graph.deps.get(step.name) ?? []).filter((d) => tasks.has(d));
+      const depResults = await Promise.all(deps.map((d) => tasks.get(d)!));
+      if (depResults.some((r) => r.code !== 0)) {
+        blocked++;
+        console.log(`${gray(sym.skip)} ${gray(`${step.name} — skipped (dependency failed)`)}`);
+        return { code: 1, ms: 0 };
+      }
     }
     console.log(`\n${cyan(sym.run)} ${accent(step.name)} ${dim(`— bun run ${opts.script}`)}`);
-    const start = performance.now();
-    const proc = Bun.spawn(["bun", "run", opts.script], {
-      cwd: step.dir,
-      stdio: ["inherit", "inherit", "inherit"],
-    });
-    const code = await proc.exited;
-    if (code !== 0) {
+    const res = await runStep(step, opts.script);
+    if (res.code !== 0) {
+      if (firstFailure === null) firstFailure = res.code;
       console.error(
-        `\n${red(sym.fail)} ${red(bold(step.name))} ${dim(`— "${opts.script}" exited with code ${code}, aborted`)}`,
+        `${red(sym.fail)} ${red(bold(step.name))} ${dim(`— "${opts.script}" exited with code ${res.code}, aborted`)}`,
       );
-      return code;
+    } else {
+      ran++;
+      console.log(`${green(sym.ok)} ${accent(step.name)} ${dim(`— done in ${formatDuration(res.ms)}`)}`);
+      if (info.key !== null) await cache.set(step.name, opts.script, info.key);
     }
-    ran++;
-    console.log(`${green(sym.ok)} ${accent(step.name)} ${dim(`— done in ${formatDuration(performance.now() - start)}`)}`);
-    if (key !== null) await cache.set(step.name, opts.script, key);
+    return res;
+  };
+
+  const root = infos.find((i) => i.step.isRoot) ?? null;
+  for (const info of infos) {
+    if (info.step.isRoot) continue;
+    tasks.set(info.step.name, gated(info));
+  }
+  await Promise.all(tasks.values());
+
+  if (firstFailure !== null) {
+    console.error(`\n${red(sym.fail)} ${red(bold("Aborted"))} ${dim("— a script failed")}`);
+    return firstFailure;
   }
 
+  if (root) {
+    console.log(`\n${cyan(sym.run)} ${accent(root.step.name)} ${dim(`— bun run ${opts.script}`)}`);
+    const res = await runStep(root.step, opts.script);
+    if (res.code !== 0) {
+      console.error(
+        `${red(sym.fail)} ${red(bold(root.step.name))} ${dim(`— "${opts.script}" exited with code ${res.code}, aborted`)}`,
+      );
+      return res.code;
+    }
+    ran++;
+  }
+
+  const blockedPart = blocked > 0 ? `, ${blocked} blocked` : "";
   console.log(
-    `\n${green(sym.ok)} ${bold("Done")} ${dim(`— ${ran} ran, ${hits} cached, ${skipped} skipped in ${formatDuration(performance.now() - t0)}`)}`,
+    `\n${green(sym.ok)} ${bold("Done")} ${dim(`— ${ran} ran, ${hits} cached, ${skipped} skipped${blockedPart} in ${formatDuration(performance.now() - t0)}`)}`,
   );
   return 0;
 }

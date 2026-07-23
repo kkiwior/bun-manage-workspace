@@ -8,6 +8,7 @@
     "@fx/core": "workspace:*"
   },
   "scripts": {
-    "build": "bun ../../build.js"
+    "build": "bun ../../build.js",
+    "buildslow": "bun ../../slow.js"
   }
 }

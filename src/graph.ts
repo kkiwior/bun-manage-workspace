@@ -161,6 +161,11 @@ export function resolveFrom(graph: Graph, name: string): string[] {
   return topoSort(graph, reach(graph.deps, name));
 }
 
+export function reachable(graph: Graph, name: string, direction: "deps" | "dependents"): Set<string> {
+  assertKnown(graph, name);
+  return reach(direction === "deps" ? graph.deps : graph.dependents, name);
+}
+
 export function resolveDependents(graph: Graph, name: string): string[] {
   assertKnown(graph, name);
   const all = reach(graph.dependents, name);
