@@ -15,17 +15,18 @@ export interface PackageMetadata {
   versions: string[];
 }
 
-type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export async function fetchMetadata(
   name: string,
   fetchImpl: FetchLike = fetch,
   registryUrl: string = REGISTRY_URL,
+  token?: string,
 ): Promise<PackageMetadata | null> {
   const encoded = encodeURIComponent(name).replace("%40", "@");
-  const res = await fetchImpl(`${registryUrl}/${encoded}`, {
-    headers: { Accept: "application/vnd.npm.install-v1+json" },
-  });
+  const headers: Record<string, string> = { Accept: "application/vnd.npm.install-v1+json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetchImpl(`${registryUrl}/${encoded}`, { headers });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Registry responded ${res.status} for "${name}"`);
   const data = (await res.json()) as {

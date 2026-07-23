@@ -47,6 +47,9 @@ ${section("bmw update")}
   ${dim("(default)")}        bump within existing ranges (^, ~), interactive picker
   ${flag("--latest")}        allow major version jumps
   ${flag("--all")}           non-interactive, update everything (automatic outside TTY)
+  ${flag("--registry")} <url>  override the default npm registry
+                   (scoped/default registries from bunfig.toml and .npmrc
+                   are respected automatically)
 `;
 
 interface Parsed {
@@ -56,7 +59,7 @@ interface Parsed {
   values: Record<string, string[]>;
 }
 
-const VALUE_FLAGS = new Set(["to", "from", "only"]);
+const VALUE_FLAGS = new Set(["to", "from", "only", "registry"]);
 
 function parseArgs(argv: string[]): Parsed {
   const flags: Record<string, string | boolean> = {};
@@ -122,7 +125,12 @@ async function main(): Promise<number> {
       });
     }
     case "update":
-      return updateCommand({ cwd, latest: flags.latest === true, all: flags.all === true });
+      return updateCommand({
+        cwd,
+        latest: flags.latest === true,
+        all: flags.all === true,
+        registry: values.registry?.at(-1),
+      });
     case "graph":
       return graphCommand(cwd, flags.all === true);
     case "why": {

@@ -96,6 +96,14 @@ prerelease yellow).
 | default | bump within existing ranges (`^`, `~`), interactive picker |
 | `--latest` | allow major version jumps |
 | `--all` | non-interactive, update everything (automatic outside a TTY) |
+| `--registry <url>` | override the default npm registry |
+
+Custom registries are respected automatically, from lowest to highest
+precedence: the global `~/.bunfig.toml`, the user-level `~/.npmrc`, the
+project `.npmrc` (`registry=`, `@scope:registry=`, `//host/:_authToken=`) and
+the project `bunfig.toml` (`[install] registry`, `[install.scopes]`) in the
+workspace root. Scoped registries apply to matching `@scope` packages; bearer
+tokens are sent when configured.
 
 Only the root `package.json` is modified; formatting (indentation, trailing
 newline, key order) is preserved. Run `bun install` afterwards to update the

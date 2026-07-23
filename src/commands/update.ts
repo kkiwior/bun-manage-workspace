@@ -1,6 +1,7 @@
 import { loadWorkspace } from "../workspace.ts";
 import { readCatalogs, applyUpdates, DEFAULT_CATALOG } from "../catalog.ts";
-import { fetchMetadata, computeCandidate, type UpdateCandidate } from "../registry.ts";
+import { fetchMetadata, computeCandidate, type UpdateCandidate, type FetchLike } from "../registry.ts";
+import { loadRegistryConfig, resolveRegistry } from "../registry-config.ts";
 import { multiselect } from "../tui/multiselect.ts";
 import { accent, bold, dim, green, sym, yellow } from "../tui/style.ts";
 import type { BumpKind } from "../semver-lite.ts";
@@ -9,6 +10,7 @@ export interface UpdateOptions {
   cwd: string;
   latest?: boolean;
   all?: boolean;
+  registry?: string;
 }
 
 const KIND_COLOR: Record<BumpKind, string> = {
@@ -55,7 +57,10 @@ async function pooled<T, R>(items: T[], limit: number, fn: (item: T) => Promise<
   return results;
 }
 
-export async function updateCommand(opts: UpdateOptions): Promise<number> {
+export async function updateCommand(
+  opts: UpdateOptions,
+  deps: { fetchImpl?: FetchLike } = {},
+): Promise<number> {
   const ws = await loadWorkspace(opts.cwd);
   const entries = readCatalogs(ws.rootManifest);
   if (entries.length === 0) {
@@ -63,11 +68,17 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
     return 0;
   }
 
+  const registryConfig = await loadRegistryConfig(ws.rootDir);
+  if (opts.registry) {
+    registryConfig.defaultRegistry = { url: opts.registry.replace(/\/+$/, "") };
+  }
+
   console.log(dim(`Checking ${entries.length} catalog dependencies…`));
   const candidates = (
     await pooled(entries, 8, async (entry) => {
       try {
-        const meta = await fetchMetadata(entry.name);
+        const registry = resolveRegistry(entry.name, registryConfig);
+        const meta = await fetchMetadata(entry.name, deps.fetchImpl ?? fetch, registry.url, registry.token);
         if (!meta) {
           console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — not found in the registry`);
           return null;

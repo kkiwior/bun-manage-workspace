@@ -50,6 +50,20 @@ describe("fetchMetadata", () => {
   test("other HTTP errors -> exception", async () => {
     expect(fetchMetadata("x", async () => metaResponse({}, 500))).rejects.toThrow(/500/);
   });
+
+  test("sends Authorization when a token is provided", async () => {
+    let seenAuth = "";
+    await fetchMetadata(
+      "@scope/pkg",
+      async (_url, init) => {
+        seenAuth = (init?.headers as Record<string, string>).Authorization ?? "";
+        return metaResponse(REACT_META);
+      },
+      "https://custom.example.com",
+      "tok123",
+    );
+    expect(seenAuth).toBe("Bearer tok123");
+  });
 });
 
 const META = { latest: "19.0.0", versions: Object.keys(REACT_META.versions) };
