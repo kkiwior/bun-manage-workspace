@@ -56,11 +56,6 @@ const defaultBunInfoRunner: BunInfoRunner = async (args, cwd) => {
   return { code, stdout, stderr };
 };
 
-/**
- * Fetches metadata via `bun info`, so registry resolution, auth and caching
- * are handled by bun itself (bunfig.toml / .npmrc) — works with custom
- * registries such as Verdaccio out of the box.
- */
 export async function fetchMetadataBun(
   name: string,
   opts: { registry?: string; cwd?: string; runner?: BunInfoRunner } = {},

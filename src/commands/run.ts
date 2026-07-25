@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { watch, type FSWatcher } from "node:fs";
 import { loadWorkspace, findPackageAt, type Workspace, type WorkspacePackage } from "../workspace.ts";
 import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, reachable, topoSort, type Graph } from "../graph.ts";
-import { RunCache, cacheKey, hashPackageInputs, hashRootInputs, loadIgnorePatterns, isIgnoredPath } from "../cache.ts";
+import { RunCache, cacheKey, hashPackageInputs, hashRootInputs, loadIgnorePatterns, isIgnoredPath, pooled, statPackageInputs } from "../cache.ts";
 import { accent, bold, cyan, dim, gray, green, red, sym, formatDuration } from "../tui/style.ts";
 
 export interface RunOptions {
@@ -56,8 +56,8 @@ export function buildPlan(
     RunOptions,
     "cwd" | "script" | "dependents" | "all" | "noDeps" | "to" | "from" | "only" | "deps" | "depsCwd"
   >,
+  graph: Graph = buildGraph(ws.packages),
 ): RunStep[] {
-  const graph: Graph = buildGraph(ws.packages);
   const cwdPkg = findPackageAt(ws, opts.cwd);
 
   const step = (name: string): RunStep => {
@@ -179,50 +179,49 @@ async function withCacheInfo(
   opts: RunOptions,
   cache: RunCache,
 ): Promise<StepInfo[]> {
-  const contentKeys = new Map<string, string>();
-  const ownHashes = new Map<string, string>();
   const rootInputs = await hashRootInputs(ws.rootDir);
 
-  const ownHashOf = async (name: string): Promise<string> => {
-    let h = ownHashes.get(name);
-    if (h === undefined) {
-      const pkg = ws.packages.get(name)!;
-      h = await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir));
-      ownHashes.set(name, h);
-    }
-    return h;
-  };
+  const ownHashes = new Map<string, string>();
+  const needed = new Set<string>();
+  const stack: string[] = [];
+  for (const step of plan) {
+    if (!step.isRoot && step.hasScript) stack.push(step.name);
+  }
+  while (stack.length > 0) {
+    const name = stack.pop()!;
+    if (needed.has(name)) continue;
+    needed.add(name);
+    for (const dep of graph.deps.get(name) ?? []) stack.push(dep);
+  }
+  await pooled([...needed], 8, async (name) => {
+    const pkg = ws.packages.get(name)!;
+    const h = await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir));
+    ownHashes.set(name, h);
+  });
 
-  const contentKeyOf = async (name: string, visiting: Set<string>): Promise<string> => {
+  const contentKeys = new Map<string, string>();
+  const contentKeyOf = (name: string, visiting: Set<string>): string => {
     const memo = contentKeys.get(name);
     if (memo) return memo;
     if (visiting.has(name)) return `cycle:${name}`;
     visiting.add(name);
     const depKeys: string[] = [];
     for (const dep of graph.deps.get(name) ?? []) {
-      depKeys.push(await contentKeyOf(dep, visiting));
+      depKeys.push(contentKeyOf(dep, visiting));
     }
     visiting.delete(name);
-    const key = cacheKey([name, await ownHashOf(name), ...depKeys.sort()]);
+    const key = cacheKey([name, ownHashes.get(name)!, ...depKeys.sort()]);
     contentKeys.set(name, key);
     return key;
   };
 
-  const infos: StepInfo[] = [];
-  for (const step of plan) {
-    if (step.isRoot || !step.hasScript) {
-      infos.push({ step, key: null, cached: false });
-      continue;
-    }
-    const depKeys: string[] = [];
-    for (const dep of graph.deps.get(step.name) ?? []) {
-      depKeys.push(await contentKeyOf(dep, new Set()));
-    }
-    const key = cacheKey([step.name, opts.script, rootInputs, await ownHashOf(step.name), ...depKeys.sort()]);
+  return pooled(plan, 8, async (step): Promise<StepInfo> => {
+    if (step.isRoot || !step.hasScript) return { step, key: null, cached: false };
+    const depKeys = (graph.deps.get(step.name) ?? []).map((dep) => contentKeyOf(dep, new Set()));
+    const key = cacheKey([step.name, opts.script, rootInputs, ownHashes.get(step.name)!, ...depKeys.sort()]);
     const cached = !opts.noCache && (await cache.get(step.name, opts.script)) === key;
-    infos.push({ step, key, cached });
-  }
-  return infos;
+    return { step, key, cached };
+  });
 }
 
 async function pump(stream: ReadableStream<Uint8Array>, prefix: string, write: (s: string) => void): Promise<void> {
@@ -354,9 +353,12 @@ async function startWatch(
     .filter((s) => !s.isRoot)
     .map((s) => ws.packages.get(s.name)!)
     .filter((p): p is WorkspacePackage => p !== undefined);
+  const ignorePatterns = new Map<string, string[]>();
   const ignoreGlobs = new Map<string, Bun.Glob[]>();
   for (const pkg of pkgs) {
-    ignoreGlobs.set(pkg.name, (await loadIgnorePatterns(ws.rootDir, pkg.dir)).map((p) => new Bun.Glob(p)));
+    const patterns = await loadIgnorePatterns(ws.rootDir, pkg.dir);
+    ignorePatterns.set(pkg.name, patterns);
+    ignoreGlobs.set(pkg.name, patterns.map((p) => new Bun.Glob(p)));
   }
   const isIgnored = (pkg: WorkspacePackage, rel: string): boolean =>
     isIgnoredPath(rel) || (ignoreGlobs.get(pkg.name) ?? []).some((g) => g.match(rel));
@@ -389,24 +391,23 @@ async function startWatch(
     if (polling) return;
     polling = true;
     for (const w of watchers) w.close();
-    const hashes = new Map<string, string>();
-    void (async () => {
-      for (const pkg of pkgs) {
-        hashes.set(pkg.name, await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir)));
-      }
-    })();
+    const fingerprints = new Map<string, string>();
+    let inFlight = false;
+    const check = async (): Promise<void> => {
+      await pooled(pkgs, 8, async (pkg) => {
+        const fp = await statPackageInputs(pkg.dir, ignorePatterns.get(pkg.name) ?? []);
+        const prev = fingerprints.get(pkg.name);
+        fingerprints.set(pkg.name, fp);
+        if (prev !== undefined && prev !== fp) onChange();
+      });
+    };
+    void check();
     setInterval(() => {
-      void (async () => {
-        for (const pkg of pkgs) {
-          const h = await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir));
-          if (hashes.get(pkg.name) !== undefined && h !== hashes.get(pkg.name)) {
-            hashes.set(pkg.name, h);
-            onChange();
-          } else {
-            hashes.set(pkg.name, h);
-          }
-        }
-      })();
+      if (inFlight) return;
+      inFlight = true;
+      void check().finally(() => {
+        inFlight = false;
+      });
     }, 1000);
     console.log(dim("Watching for changes (polling)… (Ctrl+C to stop)"));
   };
@@ -434,7 +435,8 @@ async function startWatch(
 
 export async function runCommand(opts: RunOptions): Promise<number> {
   const ws = await loadWorkspace(opts.cwd);
-  const plan = buildPlan(ws, opts);
+  const graph = buildGraph(ws.packages);
+  const plan = buildPlan(ws, opts, graph);
   validatePlan(ws, opts, plan);
 
   const cache = new RunCache(
@@ -442,7 +444,6 @@ export async function runCommand(opts: RunOptions): Promise<number> {
       process.env.BMW_CACHE_DIR ??
       join(ws.rootDir, "node_modules", ".cache", "bmw", "run"),
   );
-  const graph = buildGraph(ws.packages);
 
   if (opts.dryRun) {
     const infos = await withCacheInfo(ws, graph, plan, opts, cache);

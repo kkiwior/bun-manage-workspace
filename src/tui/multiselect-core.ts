@@ -37,10 +37,6 @@ export function selectedItems<T>(state: MultiselectState<T>): T[] {
   return state.items.filter((_, i) => state.checked[i]);
 }
 
-/**
- * Swaps the item list (e.g. after a filter change), preserving checked
- * entries by key and clamping the cursor.
- */
 export function replaceItems<T>(
   state: MultiselectState<T>,
   items: T[],

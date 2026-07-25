@@ -1,9 +1,5 @@
 #!/usr/bin/env bun
 import pkg from "../package.json";
-import { runCommand } from "./commands/run.ts";
-import { updateCommand } from "./commands/update.ts";
-import { graphCommand, whyCommand } from "./commands/graph.ts";
-import { cacheCommand } from "./commands/cache.ts";
 import { bold, dim, cyan, green, yellow, magenta, red, sym } from "./tui/style.ts";
 
 const section = (s: string): string => bold(yellow(s));
@@ -161,6 +157,7 @@ async function main(): Promise<number> {
         fail("missing script name — usage: bmw run <script>");
         return 1;
       }
+      const { runCommand } = await import("./commands/run.ts");
       return runCommand({
         cwd,
         script,
@@ -184,6 +181,7 @@ async function main(): Promise<number> {
         fail(`invalid --level "${level}" (expected patch, minor or latest)`);
         return 1;
       }
+      const { updateCommand } = await import("./commands/update.ts");
       return updateCommand({
         cwd,
         level,
@@ -191,16 +189,21 @@ async function main(): Promise<number> {
         registry: values.registry?.at(-1),
       });
     }
-    case "graph":
+    case "graph": {
+      const { graphCommand } = await import("./commands/graph.ts");
       return graphCommand(cwd, flags.all === true);
-    case "cache":
+    }
+    case "cache": {
+      const { cacheCommand } = await import("./commands/cache.ts");
       return cacheCommand(cwd, positionals[0]);
+    }
     case "why": {
       const name = positionals[0];
       if (!name) {
         fail("missing package name — usage: bmw why <package>");
         return 1;
       }
+      const { whyCommand } = await import("./commands/graph.ts");
       return whyCommand(cwd, name);
     }
     default:

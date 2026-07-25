@@ -10,6 +10,7 @@ import {
   type PackageMetadata,
 } from "../registry.ts";
 import { loadRegistryConfig, resolveRegistry } from "../registry-config.ts";
+import { pooled } from "../cache.ts";
 import { multiselect, type MultiselectItem } from "../tui/multiselect.ts";
 import { accent, bold, dim, green, sym, yellow } from "../tui/style.ts";
 import type { BumpKind } from "../semver-lite.ts";
@@ -54,19 +55,6 @@ function formatLabels(candidates: UpdateCandidate[]): string[] {
 
 const LEVEL_KEYS: Record<string, BumpLevel> = { p: "patch", m: "minor", l: "latest" };
 
-async function pooled<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
-
 export async function updateCommand(
   opts: UpdateOptions,
   deps: { fetchImpl?: FetchLike } = {},
@@ -84,16 +72,24 @@ export async function updateCommand(
   }
 
   console.log(dim(`Checking ${entries.length} catalog dependencies…`));
+  const metaByName = new Map<string, Promise<PackageMetadata | null>>();
+  const fetchOne = (name: string): Promise<PackageMetadata | null> => {
+    let pending = metaByName.get(name);
+    if (!pending) {
+      pending = deps.fetchImpl
+        ? (() => {
+            const registry = resolveRegistry(name, registryConfig);
+            return fetchMetadata(name, deps.fetchImpl!, registry.url, registry.token);
+          })()
+        : fetchMetadataBun(name, { registry: opts.registry, cwd: ws.rootDir });
+      metaByName.set(name, pending);
+    }
+    return pending;
+  };
   const fetched = (
     await pooled(entries, 8, async (entry) => {
       try {
-        let meta;
-        if (deps.fetchImpl) {
-          const registry = resolveRegistry(entry.name, registryConfig);
-          meta = await fetchMetadata(entry.name, deps.fetchImpl, registry.url, registry.token);
-        } else {
-          meta = await fetchMetadataBun(entry.name, { registry: opts.registry, cwd: ws.rootDir });
-        }
+        const meta = await fetchOne(entry.name);
         if (!meta) {
           console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — not found in the registry`);
           return null;

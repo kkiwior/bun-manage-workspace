@@ -1,4 +1,5 @@
 import { join, resolve, dirname, relative, isAbsolute } from "node:path";
+import { pooled } from "./cache.ts";
 
 export interface WorkspacePackage {
   name: string;
@@ -84,14 +85,23 @@ export async function loadWorkspace(start: string): Promise<Workspace> {
   const rootManifest = (await readJson(rootManifestPath))!;
   const packages = new Map<string, WorkspacePackage>();
 
+  const seen = new Set<string>();
+  const manifestPaths: string[] = [];
   for (const pattern of workspaceGlobs(rootManifest)) {
     const glob = new Bun.Glob(join(pattern, "package.json").replaceAll("\\", "/"));
     for await (const match of glob.scan({ cwd: rootDir, absolute: true })) {
-      const manifest = await readJson(match);
-      if (!manifest) continue;
-      const pkg = toPackage(dirname(match), manifest);
-      if (pkg) packages.set(pkg.name, pkg);
+      if (match.replaceAll("\\", "/").split("/").includes("node_modules")) continue;
+      if (seen.has(match)) continue;
+      seen.add(match);
+      manifestPaths.push(match);
     }
+  }
+  const manifests = await pooled(manifestPaths, 16, (path) => readJson(path));
+  for (let i = 0; i < manifestPaths.length; i++) {
+    const manifest = manifests[i];
+    if (!manifest) continue;
+    const pkg = toPackage(dirname(manifestPaths[i]!), manifest);
+    if (pkg) packages.set(pkg.name, pkg);
   }
 
   return {

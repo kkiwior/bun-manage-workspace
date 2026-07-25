@@ -134,19 +134,27 @@ export function topoSort(graph: Graph, nodes: Set<string>): string[] {
   }
 
   const ready = [...nodes].filter((n) => indegree.get(n) === 0).sort();
+  let head = 0;
+  const insertSorted = (name: string): void => {
+    let lo = head + 1;
+    let hi = ready.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ready[mid]! < name) lo = mid + 1;
+      else hi = mid;
+    }
+    ready.splice(lo, 0, name);
+  };
+
   const order: string[] = [];
-  while (ready.length > 0) {
-    const node = ready.shift()!;
+  for (; head < ready.length; head++) {
+    const node = ready[head]!;
     order.push(node);
     for (const dependent of graph.dependents.get(node) ?? []) {
       if (!nodes.has(dependent)) continue;
       const d = indegree.get(dependent)! - 1;
       indegree.set(dependent, d);
-      if (d === 0) {
-        const idx = ready.findIndex((r) => r > dependent);
-        if (idx === -1) ready.push(dependent);
-        else ready.splice(idx, 0, dependent);
-      }
+      if (d === 0) insertSorted(dependent);
     }
   }
 

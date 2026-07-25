@@ -13,14 +13,12 @@ export interface MultiselectItem<T> {
 }
 
 export interface MultiselectHandle<T> {
-  /** Swap the item list, keeping checked entries matched by keyOf. */
   setItems(items: MultiselectItem<T>[], keyOf: (item: MultiselectItem<T>) => string): void;
 }
 
 export interface MultiselectOptions<T> {
   initiallyChecked?: boolean;
   footer?: string;
-  /** Custom keys; return true when the key was handled. */
   onKey?: (key: string, handle: MultiselectHandle<T>) => boolean;
 }
 
@@ -71,7 +69,6 @@ export async function multiselect<T>(
       stdout.write(`${CLEAR_LINE}\r${line}`);
       if (i < lines.length - 1) stdout.write("\n");
     }
-    // clear leftover lines when the new render is shorter than the previous one
     if (prevLines > lines.length) {
       for (let i = lines.length; i < prevLines; i++) stdout.write(`\n${CLEAR_LINE}\r`);
       stdout.write(`${ESC}${prevLines - lines.length}A`);
