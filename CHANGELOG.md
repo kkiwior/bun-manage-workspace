@@ -1,3 +1,11 @@
+# [0.4.0](https://github.com/kkiwior/bun-manage-workspace/compare/v0.3.0...v0.4.0) (2026-07-25)
+
+
+### Features
+
+* add cache command ([f97ef0d](https://github.com/kkiwior/bun-manage-workspace/commit/f97ef0db4ccee33982d3bc13beeec59062420ac8))
+* add watch to bun run command, fix update command and add more tests ([752f4f1](https://github.com/kkiwior/bun-manage-workspace/commit/752f4f169a7728a647a8663df4debe15d752432b))
+
 # [0.3.0](https://github.com/kkiwior/bun-manage-workspace/compare/v0.2.1...v0.3.0) (2026-07-25)
 
 

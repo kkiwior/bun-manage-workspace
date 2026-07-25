@@ -1,6 +1,6 @@
 {
   "name": "bun-manage-workspace",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Bun Multi-Workspace CLI: catalog updater, graph-aware script runner with cache, graph diagnostics",
   "repository": {
     "url": "https://github.com/kkiwior/bun-manage-workspace"
