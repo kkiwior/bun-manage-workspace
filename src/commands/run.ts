@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadWorkspace, findPackageAt, type Workspace } from "../workspace.ts";
 import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, reachable, topoSort, type Graph } from "../graph.ts";
 import { RunCache, cacheKey, hashPackageInputs, loadIgnorePatterns } from "../cache.ts";
@@ -39,6 +39,13 @@ interface StepResult {
 
 const ROOT_NAME = "(root)";
 
+function resolveSelector(ws: Workspace, value: string, cwd: string): string {
+  if (ws.packages.has(value)) return value;
+  const byPath = findPackageAt(ws, resolve(cwd, value));
+  if (byPath) return byPath.name;
+  throw new Error(`No workspace package matches "${value}" (neither a package name nor a path)`);
+}
+
 export function buildPlan(
   ws: Workspace,
   opts: Pick<RunOptions, "cwd" | "script" | "dependents" | "all" | "noDeps" | "to" | "from" | "only">,
@@ -59,17 +66,16 @@ export function buildPlan(
     (opts.to?.length ?? 0) + (opts.from?.length ?? 0) + (opts.only?.length ?? 0) > 0;
   if (selectors) {
     const nodes = new Set<string>();
-    for (const name of opts.to ?? []) {
-      for (const n of reachable(graph, name, "deps")) nodes.add(n);
+    for (const value of opts.to ?? []) {
+      for (const n of reachable(graph, resolveSelector(ws, value, opts.cwd), "deps")) nodes.add(n);
     }
-    for (const name of opts.from ?? []) {
-      for (const n of reachable(graph, name, "dependents")) nodes.add(n);
-    }
-    for (const name of opts.only ?? []) {
-      if (!graph.packages.has(name)) {
-        throw new Error(`Package "${name}" does not exist in the workspace`);
+    for (const value of opts.from ?? []) {
+      for (const n of reachable(graph, resolveSelector(ws, value, opts.cwd), "dependents")) {
+        nodes.add(n);
       }
-      nodes.add(name);
+    }
+    for (const value of opts.only ?? []) {
+      nodes.add(resolveSelector(ws, value, opts.cwd));
     }
     return topoSort(graph, nodes).map(step);
   }

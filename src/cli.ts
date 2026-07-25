@@ -40,7 +40,8 @@ ${section("bmw run")}
   ${flag("--no-cache")}      skip cache reads (entries are still refreshed)
   ${flag("--dry-run")}       print the plan without executing (shows cache hits)
 
-  Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}) work from any cwd and can be
+  Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}) work from any cwd, accept a
+  package name or a path (relative or absolute), and can be
   repeated to union several packages.
 
 ${section("bmw update")}

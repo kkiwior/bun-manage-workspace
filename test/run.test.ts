@@ -178,7 +178,36 @@ describe("bmw run — selectors", () => {
   test("unknown package is an error", async () => {
     const r = await bmw(["run", "build", "--to", "@fx/ghost"], MONOREPO);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("does not exist");
+    expect(r.stderr).toContain("No workspace package matches");
+  }, 30000);
+
+  test("--to accepts a relative path", async () => {
+    const r = await bmw(["run", "build", "--to", "packages/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--to accepts a path relative to a package cwd", async () => {
+    const r = await bmw(["run", "build", "--to", "../utils"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--from and --only accept absolute paths", async () => {
+    const from = await bmw(["run", "build", "--from", pkgDir("utils")], MONOREPO);
+    expect(from.code).toBe(0);
+    expectWaveOrder(logLines(), [["utils"], ["app", "web"]]);
+
+    rmSync(logPath, { force: true });
+    const only = await bmw(["run", "build", "--only", pkgDir("utils"), "--no-cache"], MONOREPO);
+    expect(only.code).toBe(0);
+    expect(logLines()).toEqual(["utils"]);
+  }, 30000);
+
+  test("a path outside any package is an error", async () => {
+    const r = await bmw(["run", "build", "--to", ".."], pkgDir("app"));
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("No workspace package matches");
   }, 30000);
 });
 

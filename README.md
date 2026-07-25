@@ -49,6 +49,9 @@ If a package fails, everything that (transitively) depends on it is blocked
 | `--to <pkg>` | the package and its workspace dependencies (from any cwd, repeatable) |
 | `--from <pkg>` | the package and its dependents (from any cwd, repeatable) |
 | `--only <pkg>` | just the package, no dependencies (repeatable) |
+
+Selectors accept a package name **or a path** (relative to cwd or absolute):
+`bmw run build --to packages/api` works the same as `--to @acme/api`.
 | `--dependents` | default plan plus the packages that (transitively) depend on cwd, after it |
 | `--all` | all non-private packages, regardless of cwd |
 | `--no-deps` | only the cwd package |
