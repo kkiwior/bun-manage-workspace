@@ -1,18 +1,18 @@
 import { join } from "node:path";
 
-const IGNORE_DIRS = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "build",
-  "out",
-  ".next",
-  ".turbo",
-  ".bmw-cache",
-  "coverage",
-]);
+// Ignored at any depth — these are never build inputs.
+const IGNORE_DIRS_ANYWHERE = new Set(["node_modules", ".git", ".turbo", ".bmw-cache"]);
 
-export const CACHE_IGNORE_DIRS: ReadonlySet<string> = IGNORE_DIRS;
+// Ignored only at the package root — typical build outputs. A source
+// directory named e.g. "build" deeper in the tree (src/build/…) IS hashed.
+const IGNORE_OUTPUT_DIRS_ROOT = new Set(["dist", "build", "out", ".next", "coverage"]);
+
+/** Tells whether a package-relative path (forward slashes) is a cache input. */
+export function isIgnoredPath(rel: string): boolean {
+  const segs = rel.split("/");
+  if (segs.some((seg) => IGNORE_DIRS_ANYWHERE.has(seg))) return true;
+  return segs.length > 1 && IGNORE_OUTPUT_DIRS_ROOT.has(segs[0]!);
+}
 
 export async function loadIgnorePatterns(rootDir: string, pkgDir: string): Promise<string[]> {
   const patterns: string[] = [];
@@ -35,7 +35,7 @@ export async function hashPackageInputs(
   const files: string[] = [];
   for await (const f of new Bun.Glob("**/*").scan({ cwd: pkgDir, dot: true })) {
     const norm = f.replaceAll("\\", "/");
-    if (norm.split("/").some((seg) => IGNORE_DIRS.has(seg))) continue;
+    if (isIgnoredPath(norm)) continue;
     if (ignores.some((g) => g.match(norm))) continue;
     files.push(norm);
   }
@@ -46,6 +46,25 @@ export async function hashPackageInputs(
     hasher.update(f);
     hasher.update("\0");
     hasher.update(await Bun.file(join(pkgDir, f)).arrayBuffer());
+    hasher.update("\0");
+  }
+  return hasher.digest("hex");
+}
+
+/**
+ * Hashes workspace-root files that affect every package's build: the root
+ * manifest (catalog versions) and the lockfile (resolved dependency
+ * versions). Without this, `bun install` after a dependency bump would leave
+ * stale "unchanged" cache entries.
+ */
+export async function hashRootInputs(rootDir: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  for (const f of ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"]) {
+    const file = Bun.file(join(rootDir, f));
+    if (!(await file.exists())) continue;
+    hasher.update(f);
+    hasher.update("\0");
+    hasher.update(await file.arrayBuffer());
     hasher.update("\0");
   }
   return hasher.digest("hex");

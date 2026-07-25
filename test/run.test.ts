@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { join } from "node:path";
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -406,6 +406,37 @@ describe("bmw cache", () => {
     const r = await bmw(["cache", "clean"], MONOREPO);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("already empty");
+  }, 30000);
+
+  test("a change in a nested source dir named like an output dir re-runs", async () => {
+    const nested = join(MONOREPO, "packages", "utils", "src", "build", "helper.ts");
+    try {
+      mkdirSync(join(nested, ".."), { recursive: true });
+      writeFileSync(nested, "v1");
+      await bmw(["run", "build"], pkgDir("app"));
+      writeFileSync(nested, "v2");
+      const r = await bmw(["run", "build"], pkgDir("app"));
+      expect(logLines()).toEqual(["core", "utils", "app", "utils", "app"]);
+      expect(r.stdout).toContain("1 cached");
+    } finally {
+      rmSync(join(MONOREPO, "packages", "utils", "src"), { recursive: true, force: true });
+    }
+  }, 30000);
+
+  test("a lockfile change invalidates the whole workspace cache", async () => {
+    const lock = join(MONOREPO, "bun.lock");
+    try {
+      writeFileSync(lock, "lock v1");
+      await bmw(["run", "build"], pkgDir("app"));
+      const cached = await bmw(["run", "build"], pkgDir("app"));
+      expect(cached.stdout).toContain("3 cached");
+      writeFileSync(lock, "lock v2");
+      const rerun = await bmw(["run", "build"], pkgDir("app"));
+      expect(rerun.stdout).toContain("3 ran, 0 cached");
+      expect(logLines()).toEqual(["core", "utils", "app", "core", "utils", "app"]);
+    } finally {
+      rmSync(lock, { force: true });
+    }
   }, 30000);
 
   test("unknown subcommand is an error", async () => {

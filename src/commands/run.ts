@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { watch, type FSWatcher } from "node:fs";
 import { loadWorkspace, findPackageAt, type Workspace, type WorkspacePackage } from "../workspace.ts";
 import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, reachable, topoSort, type Graph } from "../graph.ts";
-import { RunCache, cacheKey, hashPackageInputs, loadIgnorePatterns, CACHE_IGNORE_DIRS } from "../cache.ts";
+import { RunCache, cacheKey, hashPackageInputs, hashRootInputs, loadIgnorePatterns, isIgnoredPath } from "../cache.ts";
 import { accent, bold, cyan, dim, gray, green, red, sym, formatDuration } from "../tui/style.ts";
 
 export interface RunOptions {
@@ -181,6 +181,7 @@ async function withCacheInfo(
 ): Promise<StepInfo[]> {
   const contentKeys = new Map<string, string>();
   const ownHashes = new Map<string, string>();
+  const rootInputs = await hashRootInputs(ws.rootDir);
 
   const ownHashOf = async (name: string): Promise<string> => {
     let h = ownHashes.get(name);
@@ -217,7 +218,7 @@ async function withCacheInfo(
     for (const dep of graph.deps.get(step.name) ?? []) {
       depKeys.push(await contentKeyOf(dep, new Set()));
     }
-    const key = cacheKey([step.name, opts.script, await ownHashOf(step.name), ...depKeys.sort()]);
+    const key = cacheKey([step.name, opts.script, rootInputs, await ownHashOf(step.name), ...depKeys.sort()]);
     const cached = !opts.noCache && (await cache.get(step.name, opts.script)) === key;
     infos.push({ step, key, cached });
   }
@@ -358,8 +359,7 @@ async function startWatch(
     ignoreGlobs.set(pkg.name, (await loadIgnorePatterns(ws.rootDir, pkg.dir)).map((p) => new Bun.Glob(p)));
   }
   const isIgnored = (pkg: WorkspacePackage, rel: string): boolean =>
-    rel.split("/").some((seg) => CACHE_IGNORE_DIRS.has(seg)) ||
-    (ignoreGlobs.get(pkg.name) ?? []).some((g) => g.match(rel));
+    isIgnoredPath(rel) || (ignoreGlobs.get(pkg.name) ?? []).some((g) => g.match(rel));
 
   let running = false;
   let queued = false;

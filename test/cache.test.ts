@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { hashPackageInputs, loadIgnorePatterns, cacheKey, RunCache } from "../src/cache.ts";
+import { hashPackageInputs, hashRootInputs, loadIgnorePatterns, cacheKey, RunCache } from "../src/cache.ts";
 
 let dir: string;
 
@@ -58,6 +58,13 @@ describe("hashPackageInputs", () => {
     expect(await hashPackageInputs(dir)).not.toBe(h1);
   });
 
+  test("does not ignore a nested source dir named like an output dir", async () => {
+    write("src/build/helper.ts", "x");
+    const h1 = await hashPackageInputs(dir);
+    write("src/build/helper.ts", "y");
+    expect(await hashPackageInputs(dir)).not.toBe(h1);
+  });
+
   test("respects ignore patterns (glob)", async () => {
     write("src/index.ts", "x");
     write("src/gen/types.ts", "gen1");
@@ -66,6 +73,22 @@ describe("hashPackageInputs", () => {
     expect(h1).not.toBe(h2);
     write("src/gen/types.ts", "gen2");
     expect(await hashPackageInputs(dir, ["src/gen/**"])).toBe(h1);
+  });
+});
+
+describe("hashRootInputs", () => {
+  test("changes with the root manifest or the lockfile", async () => {
+    write("package.json", '{"v":1}');
+    const h1 = await hashRootInputs(dir);
+    write("bun.lock", "lock1");
+    expect(await hashRootInputs(dir)).not.toBe(h1);
+    const h2 = await hashRootInputs(dir);
+    write("package.json", '{"v":2}');
+    expect(await hashRootInputs(dir)).not.toBe(h2);
+  });
+
+  test("missing files are fine and deterministic", async () => {
+    expect(await hashRootInputs(dir)).toBe(await hashRootInputs(dir));
   });
 });
 

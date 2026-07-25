@@ -96,16 +96,19 @@ with a polling fallback on platforms without recursive watches.
 ### Caching
 
 Results are cached in `<root>/node_modules/.cache/bmw/run/`. The cache key
-combines the script name, a hash of the package's files, and the content keys
-of its workspace dependencies — so changing a dependency automatically
-invalidates its dependents. Cache hits are skipped:
+combines the script name, a hash of the package's files, the workspace-root
+manifest and lockfile (`package.json`, `bun.lock`/`bun.lockb`, `bunfig.toml` —
+so a dependency bump followed by `bun install` invalidates everything), and
+the content keys of its workspace dependencies — so changing a dependency
+automatically invalidates its dependents. Cache hits are skipped:
 
 ```
 ▸ @acme/core — unchanged (cache), skipped
 ```
 
-Hashed files exclude `node_modules`, `.git`, `dist`, `build`, `out`, `.next`,
-`coverage` and friends. Want more ignores? Add globs (one per line, `#`
+Hashed files exclude `node_modules`, `.git`, `.turbo` anywhere in the tree,
+plus the output directories `dist`, `build`, `out`, `.next` and `coverage` at
+the package root. Want more ignores? Add globs (one per line, `#`
 comments allowed) to a `.bmwignore` file in the workspace root and/or in a
 package directory. Override the cache location with the `BMW_CACHE_DIR`
 environment variable.
