@@ -1,3 +1,10 @@
+## [0.4.1](https://github.com/kkiwior/bun-manage-workspace/compare/v0.4.0...v0.4.1) (2026-07-25)
+
+
+### Bug Fixes
+
+* cache in nested build dir ([a01cd7b](https://github.com/kkiwior/bun-manage-workspace/commit/a01cd7ba54c3356a1c3b769ff05848e0e7842d90))
+
 # [0.4.0](https://github.com/kkiwior/bun-manage-workspace/compare/v0.3.0...v0.4.0) (2026-07-25)
 
 
