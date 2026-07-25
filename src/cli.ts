@@ -3,6 +3,7 @@ import pkg from "../package.json";
 import { runCommand } from "./commands/run.ts";
 import { updateCommand } from "./commands/update.ts";
 import { graphCommand, whyCommand } from "./commands/graph.ts";
+import { cacheCommand } from "./commands/cache.ts";
 import { bold, dim, cyan, green, yellow, magenta, red, sym } from "./tui/style.ts";
 
 const section = (s: string): string => bold(yellow(s));
@@ -24,6 +25,7 @@ ${section("Commands")}
   ${cmd("update")}           Interactively bump catalog dependencies
   ${cmd("graph")} [--all]    Print the workspace dependency tree
   ${cmd("why")} <package>    Show which packages depend on <package>
+  ${cmd("cache")} [clean]    Show cache stats, or clear it with "clean"
   ${cmd("help")}             Show this help
 
 ${section("bmw run")}
@@ -180,6 +182,8 @@ async function main(): Promise<number> {
       });
     case "graph":
       return graphCommand(cwd, flags.all === true);
+    case "cache":
+      return cacheCommand(cwd, positionals[0]);
     case "why": {
       const name = positionals[0];
       if (!name) {

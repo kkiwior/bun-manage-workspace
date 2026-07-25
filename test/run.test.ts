@@ -370,3 +370,34 @@ describe("bmw run — cache", () => {
     }
   }, 30000);
 });
+
+describe("bmw cache", () => {
+  test("status and clean", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+
+    const status = await bmw(["cache"], MONOREPO);
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain("3 entries");
+
+    const clean = await bmw(["cache", "clean"], MONOREPO);
+    expect(clean.code).toBe(0);
+    expect(clean.stdout).toContain("Removed 3 entries");
+
+    rmSync(logPath, { force: true });
+    const rerun = await bmw(["run", "build"], pkgDir("app"));
+    expect(rerun.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+  }, 30000);
+
+  test("clean on an empty cache", async () => {
+    const r = await bmw(["cache", "clean"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("already empty");
+  }, 30000);
+
+  test("unknown subcommand is an error", async () => {
+    const r = await bmw(["cache", "nuke"], MONOREPO);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("unknown cache subcommand");
+  }, 30000);
+});

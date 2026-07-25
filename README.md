@@ -115,6 +115,12 @@ Only the root `package.json` is modified; formatting (indentation, trailing
 newline, key order) is preserved. Run `bun install` afterwards to update the
 lockfile.
 
+### `bmw cache [clean]`
+
+Shows the cache location, entry count and size. `bmw cache clean` removes all
+cached run results — the next `bmw run` rebuilds everything from scratch.
+Respects `BMW_CACHE_DIR`.
+
 ### `bmw graph [--all]`
 
 Prints the workspace dependency tree from the cwd package, or every tree in the
