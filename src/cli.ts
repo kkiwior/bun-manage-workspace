@@ -30,17 +30,18 @@ ${section("bmw run")}
   ${dim("(default)")}        everything starts at once, but each package waits for
                    its workspace dependencies to finish first; at the
                    workspace root — all non-private packages
-  ${flag("--to")} <pkg>      the package and its workspace dependencies
-  ${flag("--from")} <pkg>    the package and its dependents
-  ${flag("--only")} <pkg>    just the package, no dependencies
-  ${flag("--dependents")}    also run packages depending on cwd (after it)
-  ${flag("--all")}           all non-private packages, regardless of cwd
+  ${flag("--to")}, ${flag("-t")} <pkg>    the package and its workspace dependencies
+  ${flag("--from")}, ${flag("-f")} <pkg>  the package and its dependents
+  ${flag("--only")}, ${flag("-o")} <pkg>  just the package, no dependencies
+  ${flag("--deps")}, ${flag("-d")} [pkg]  only the package's dependencies (default: cwd)
+  ${flag("--dependents")}, ${flag("-D")}  also run packages depending on cwd (after it)
+  ${flag("--all")}, ${flag("-a")}         all non-private packages, regardless of cwd
   ${flag("--no-deps")}       only the cwd package
-  ${flag("--parallel")}, ${flag("-p")}  run everything at once, without waiting for deps
-  ${flag("--no-cache")}      skip cache reads (entries are still refreshed)
-  ${flag("--dry-run")}       print the plan without executing (shows cache hits)
+  ${flag("--parallel")}, ${flag("-p")}    run everything at once, without waiting for deps
+  ${flag("--no-cache")}, ${flag("-C")}    skip cache reads (entries are still refreshed)
+  ${flag("--dry-run")}, ${flag("-n")}     print the plan without executing (shows cache hits)
 
-  Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}) work from any cwd, accept a
+  Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}/${flag("--deps")}) work from any cwd, accept a
   package name or a path (relative or absolute), and can be
   repeated to union several packages.
 
@@ -61,29 +62,72 @@ interface Parsed {
 }
 
 const VALUE_FLAGS = new Set(["to", "from", "only", "registry"]);
+const OPTIONAL_VALUE_FLAGS = new Set(["deps"]);
+const SHORT_VALUE: Record<string, string> = { t: "to", f: "from", o: "only", d: "deps" };
+const SHORT_BOOL: Record<string, string> = {
+  a: "all",
+  p: "parallel",
+  D: "dependents",
+  n: "dry-run",
+  C: "no-cache",
+  h: "help",
+  v: "version",
+};
+
+function pushValue(values: Record<string, string[]>, name: string, value: string): void {
+  (values[name] ??= []).push(value);
+}
 
 function parseArgs(argv: string[]): Parsed {
   const flags: Record<string, string | boolean> = {};
   const values: Record<string, string[]> = {};
   const positionals: string[] = [];
+
+  const takeValue = (name: string, inline: string | undefined, i: number): { value?: string; next: number } => {
+    if (inline !== undefined) return { value: inline, next: i };
+    const candidate = argv[i + 1];
+    const optional = OPTIONAL_VALUE_FLAGS.has(name);
+    if (candidate === undefined || candidate.startsWith("-")) {
+      if (optional) return { next: i };
+      throw new Error(`Flag --${name} requires a value`);
+    }
+    if (optional && positionals.length === 0) return { next: i };
+    return { value: candidate, next: i + 1 };
+  };
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
-      if (VALUE_FLAGS.has(name)) {
-        const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-        if (value === undefined) {
-          throw new Error(`Flag --${name} requires a value`);
-        }
-        (values[name] ??= []).push(value);
+      const inline = eq === -1 ? undefined : arg.slice(eq + 1);
+      if (VALUE_FLAGS.has(name) || OPTIONAL_VALUE_FLAGS.has(name)) {
+        const { value, next } = takeValue(name, inline, i);
+        if (value !== undefined) pushValue(values, name, value);
+        else flags[name] = true;
+        i = next;
       } else if (eq === -1) {
         flags[name] = true;
       } else {
-        flags[name] = arg.slice(eq + 1);
+        flags[name] = inline ?? true;
       }
     } else if (arg.startsWith("-") && arg.length > 1) {
-      for (const ch of arg.slice(1)) flags[ch] = true;
+      let rest = arg.slice(1);
+      while (rest.length > 0) {
+        const ch = rest[0]!;
+        rest = rest.slice(1);
+        if (SHORT_VALUE[ch]) {
+          const name = SHORT_VALUE[ch];
+          const inline = rest.startsWith("=") ? rest.slice(1) : rest.length > 0 ? rest : undefined;
+          const { value, next } = takeValue(name, inline, i);
+          if (value !== undefined) pushValue(values, name, value);
+          else flags[name] = true;
+          i = next;
+          break;
+        }
+        if (SHORT_BOOL[ch]) flags[SHORT_BOOL[ch]] = true;
+        else flags[ch] = true;
+      }
     } else {
       positionals.push(arg);
     }
@@ -123,6 +167,8 @@ async function main(): Promise<number> {
         to: values.to,
         from: values.from,
         only: values.only,
+        deps: values.deps,
+        depsCwd: flags.deps === true,
       });
     }
     case "update":

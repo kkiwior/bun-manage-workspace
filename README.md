@@ -46,18 +46,21 @@ If a package fails, everything that (transitively) depends on it is blocked
 | --- | --- |
 | default (inside a package) | all transitive workspace dependencies of the cwd package, then the package itself |
 | default (at the workspace root) | all non-private packages |
-| `--to <pkg>` | the package and its workspace dependencies (from any cwd, repeatable) |
-| `--from <pkg>` | the package and its dependents (from any cwd, repeatable) |
-| `--only <pkg>` | just the package, no dependencies (repeatable) |
+| `--to`, `-t <pkg>` | the package and its workspace dependencies (from any cwd, repeatable) |
+| `--from`, `-f <pkg>` | the package and its dependents (from any cwd, repeatable) |
+| `--only`, `-o <pkg>` | just the package, no dependencies (repeatable) |
+| `--deps`, `-d [pkg]` | only the package's dependencies, without the package itself (default: cwd package) |
+| `--dependents`, `-D` | default plan plus the packages that (transitively) depend on cwd, after it |
+| `--all`, `-a` | all non-private packages, regardless of cwd |
+| `--no-deps` | only the cwd package |
+| `--parallel`, `-p` | run everything at once, without waiting for dependencies |
+| `--no-cache`, `-C` | skip cache reads (entries are still refreshed) |
+| `--dry-run`, `-n` | print the plan without executing (shows cache hits) |
 
 Selectors accept a package name **or a path** (relative to cwd or absolute):
 `bmw run build --to packages/api` works the same as `--to @acme/api`.
-| `--dependents` | default plan plus the packages that (transitively) depend on cwd, after it |
-| `--all` | all non-private packages, regardless of cwd |
-| `--no-deps` | only the cwd package |
-| `--parallel`, `-p` | run everything at once, without waiting for dependencies |
-| `--no-cache` | skip cache reads (entries are still refreshed) |
-| `--dry-run` | print the plan without executing (shows cache hits) |
+Values also work attached (`-t@acme/api`, `-t=@acme/api`) and boolean short
+flags cluster (`-an` = `--all --dry-run`).
 
 Repeated selectors union: `bmw run build --to @acme/api --to @acme/web` builds
 both apps and everything they need.

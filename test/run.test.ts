@@ -211,6 +211,82 @@ describe("bmw run — selectors", () => {
   }, 30000);
 });
 
+describe("bmw run — --deps and aliases", () => {
+  test("--deps bare builds only the dependencies of the cwd package", async () => {
+    const r = await bmw(["run", "build", "--deps"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]); // app itself never runs
+  }, 30000);
+
+  test("--deps=<pkg> builds only the dependencies of that package", async () => {
+    const r = await bmw(["run", "build", "--deps=@fx/app"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--deps <pkg> space form works after the script name", async () => {
+    const r = await bmw(["run", "build", "--deps", "@fx/web"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--deps accepts a path", async () => {
+    const r = await bmw(["run", "build", "--deps=packages/app"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("--deps bare at the workspace root is an error", async () => {
+    const r = await bmw(["run", "build", "--deps"], MONOREPO);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("requires cwd inside a workspace package");
+  }, 30000);
+
+  test("-d is an alias for --deps", async () => {
+    const r = await bmw(["run", "build", "-d"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+  }, 30000);
+
+  test("-t / -f / -o aliases with values", async () => {
+    const r = await bmw(["run", "build", "-t", "@fx/utils"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils"]);
+
+    rmSync(logPath, { force: true });
+    const attached = await bmw(["run", "build", "-o@fx/utils", "-C"], MONOREPO);
+    expect(attached.code).toBe(0);
+    expect(logLines()).toEqual(["utils"]);
+
+    rmSync(logPath, { force: true });
+    const from = await bmw(["run", "build", "-f=@fx/utils", "-C"], MONOREPO);
+    expect(from.code).toBe(0);
+    expectWaveOrder(logLines(), [["utils"], ["app", "web"]]);
+  }, 30000);
+
+  test("-a and -n aliases, boolean cluster", async () => {
+    const r = await bmw(["run", "build", "-an"], MONOREPO);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("Plan"); // dry-run
+    expect(r.stdout).toContain("@fx/web"); // --all coverage
+    expect(logLines()).toEqual([]);
+  }, 30000);
+
+  test("-C alias skips the cache", async () => {
+    await bmw(["run", "build"], pkgDir("app"));
+    rmSync(logPath, { force: true });
+    const r = await bmw(["run", "build", "-C"], pkgDir("app"));
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["core", "utils", "app"]);
+  }, 30000);
+
+  test("-D alias for --dependents", async () => {
+    const r = await bmw(["run", "build", "-D"], pkgDir("core"));
+    expect(r.code).toBe(0);
+    expectWaveOrder(logLines(), [["core"], ["libpriv", "utils"], ["app", "web"]]);
+  }, 30000);
+});
+
 describe("bmw run — cache", () => {
   const touchPath = join(MONOREPO, "packages", "core", ".bmw-touch");
 

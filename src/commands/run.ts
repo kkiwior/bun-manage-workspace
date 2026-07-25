@@ -17,6 +17,8 @@ export interface RunOptions {
   to?: string[];
   from?: string[];
   only?: string[];
+  deps?: string[];
+  depsCwd?: boolean;
 }
 
 export interface RunStep {
@@ -48,7 +50,10 @@ function resolveSelector(ws: Workspace, value: string, cwd: string): string {
 
 export function buildPlan(
   ws: Workspace,
-  opts: Pick<RunOptions, "cwd" | "script" | "dependents" | "all" | "noDeps" | "to" | "from" | "only">,
+  opts: Pick<
+    RunOptions,
+    "cwd" | "script" | "dependents" | "all" | "noDeps" | "to" | "from" | "only" | "deps" | "depsCwd"
+  >,
 ): RunStep[] {
   const graph: Graph = buildGraph(ws.packages);
   const cwdPkg = findPackageAt(ws, opts.cwd);
@@ -63,7 +68,11 @@ export function buildPlan(
       : null;
 
   const selectors =
-    (opts.to?.length ?? 0) + (opts.from?.length ?? 0) + (opts.only?.length ?? 0) > 0;
+    (opts.to?.length ?? 0) +
+      (opts.from?.length ?? 0) +
+      (opts.only?.length ?? 0) +
+      (opts.deps?.length ?? 0) >
+      0 || opts.depsCwd === true;
   if (selectors) {
     const nodes = new Set<string>();
     for (const value of opts.to ?? []) {
@@ -76,6 +85,18 @@ export function buildPlan(
     }
     for (const value of opts.only ?? []) {
       nodes.add(resolveSelector(ws, value, opts.cwd));
+    }
+    const depTargets = (opts.deps ?? []).map((v) => resolveSelector(ws, v, opts.cwd));
+    if (opts.depsCwd) {
+      if (!cwdPkg) {
+        throw new Error("--deps without a package requires cwd inside a workspace package");
+      }
+      depTargets.push(cwdPkg.name);
+    }
+    for (const target of depTargets) {
+      for (const n of reachable(graph, target, "deps")) {
+        if (n !== target) nodes.add(n);
+      }
     }
     return topoSort(graph, nodes).map(step);
   }
@@ -115,11 +136,18 @@ export function buildPlan(
 
 export function validatePlan(
   ws: Workspace,
-  opts: Pick<RunOptions, "cwd" | "script" | "all" | "noDeps" | "to" | "from" | "only">,
+  opts: Pick<
+    RunOptions,
+    "cwd" | "script" | "all" | "noDeps" | "to" | "from" | "only" | "deps" | "depsCwd"
+  >,
   plan: RunStep[],
 ): void {
   const selectors =
-    (opts.to?.length ?? 0) + (opts.from?.length ?? 0) + (opts.only?.length ?? 0) > 0;
+    (opts.to?.length ?? 0) +
+      (opts.from?.length ?? 0) +
+      (opts.only?.length ?? 0) +
+      (opts.deps?.length ?? 0) >
+      0 || opts.depsCwd === true;
   if (!opts.all && !selectors) {
     const cwdPkg = findPackageAt(ws, opts.cwd);
     if (cwdPkg && !(opts.script in cwdPkg.scripts)) {
