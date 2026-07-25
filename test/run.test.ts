@@ -424,10 +424,16 @@ describe("bmw run — watch", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    void new Response(proc.stdout).text();
+    let stdout = "";
+    void (async () => {
+      for await (const chunk of proc.stdout) stdout += new TextDecoder().decode(chunk);
+    })();
     void new Response(proc.stderr).text();
     try {
       await waitFor(() => logLines().length === 3, 60000);
+      // The log's 3rd line is written before the watchers are up; touching a
+      // file in that gap would miss the fs event. Wait for the ready marker.
+      await waitFor(() => stdout.includes("Ctrl+C to stop"), 60000);
       writeFileSync(utilsTouch, "change");
       await waitFor(() => logLines().length === 5, 60000);
       expect(logLines()).toEqual(["core", "utils", "app", "utils", "app"]);
