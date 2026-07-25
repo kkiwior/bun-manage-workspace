@@ -1,7 +1,8 @@
 import { join, resolve } from "node:path";
-import { loadWorkspace, findPackageAt, type Workspace } from "../workspace.ts";
+import { watch, type FSWatcher } from "node:fs";
+import { loadWorkspace, findPackageAt, type Workspace, type WorkspacePackage } from "../workspace.ts";
 import { buildGraph, resolveFrom, resolveDependents, allNonPrivate, reachable, topoSort, type Graph } from "../graph.ts";
-import { RunCache, cacheKey, hashPackageInputs, loadIgnorePatterns } from "../cache.ts";
+import { RunCache, cacheKey, hashPackageInputs, loadIgnorePatterns, CACHE_IGNORE_DIRS } from "../cache.ts";
 import { accent, bold, cyan, dim, gray, green, red, sym, formatDuration } from "../tui/style.ts";
 
 export interface RunOptions {
@@ -14,6 +15,7 @@ export interface RunOptions {
   noCache?: boolean;
   cacheDir?: string;
   parallel?: boolean;
+  watch?: boolean;
   to?: string[];
   from?: string[];
   only?: string[];
@@ -255,24 +257,14 @@ async function runStep(step: RunStep, script: string): Promise<StepResult> {
   return { code, ms: performance.now() - start };
 }
 
-export async function runCommand(opts: RunOptions): Promise<number> {
-  const ws = await loadWorkspace(opts.cwd);
-  const plan = buildPlan(ws, opts);
-  validatePlan(ws, opts, plan);
-
-  const cache = new RunCache(
-    opts.cacheDir ??
-      process.env.BMW_CACHE_DIR ??
-      join(ws.rootDir, "node_modules", ".cache", "bmw", "run"),
-  );
-  const graph = buildGraph(ws.packages);
+async function executePlan(
+  ws: Workspace,
+  graph: Graph,
+  plan: RunStep[],
+  opts: RunOptions,
+  cache: RunCache,
+): Promise<number> {
   const infos = await withCacheInfo(ws, graph, plan, opts, cache);
-
-  if (opts.dryRun) {
-    console.log(`${bold(`Plan for "${opts.script}":`)}`);
-    console.log(formatPlan(infos, opts.script));
-    return 0;
-  }
 
   let ran = 0;
   let hits = 0;
@@ -348,4 +340,118 @@ export async function runCommand(opts: RunOptions): Promise<number> {
     `\n${green(sym.ok)} ${bold("Done")} ${dim(`— ${ran} ran, ${hits} cached, ${skipped} skipped${blockedPart} in ${formatDuration(performance.now() - t0)}`)}`,
   );
   return 0;
+}
+
+async function startWatch(
+  ws: Workspace,
+  graph: Graph,
+  plan: RunStep[],
+  opts: RunOptions,
+  cache: RunCache,
+): Promise<never> {
+  const pkgs = plan
+    .filter((s) => !s.isRoot)
+    .map((s) => ws.packages.get(s.name)!)
+    .filter((p): p is WorkspacePackage => p !== undefined);
+  const ignoreGlobs = new Map<string, Bun.Glob[]>();
+  for (const pkg of pkgs) {
+    ignoreGlobs.set(pkg.name, (await loadIgnorePatterns(ws.rootDir, pkg.dir)).map((p) => new Bun.Glob(p)));
+  }
+  const isIgnored = (pkg: WorkspacePackage, rel: string): boolean =>
+    rel.split("/").some((seg) => CACHE_IGNORE_DIRS.has(seg)) ||
+    (ignoreGlobs.get(pkg.name) ?? []).some((g) => g.match(rel));
+
+  let running = false;
+  let queued = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const rerun = async (): Promise<void> => {
+    running = true;
+    await executePlan(ws, graph, plan, opts, cache);
+    console.log(dim("Watching for changes…"));
+    running = false;
+    if (queued) {
+      queued = false;
+      void rerun();
+    }
+  };
+  const onChange = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (running) queued = true;
+      else void rerun();
+    }, 150);
+  };
+
+  let polling = false;
+  const watchers: FSWatcher[] = [];
+  const startPolling = (): void => {
+    if (polling) return;
+    polling = true;
+    for (const w of watchers) w.close();
+    const hashes = new Map<string, string>();
+    void (async () => {
+      for (const pkg of pkgs) {
+        hashes.set(pkg.name, await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir)));
+      }
+    })();
+    setInterval(() => {
+      void (async () => {
+        for (const pkg of pkgs) {
+          const h = await hashPackageInputs(pkg.dir, await loadIgnorePatterns(ws.rootDir, pkg.dir));
+          if (hashes.get(pkg.name) !== undefined && h !== hashes.get(pkg.name)) {
+            hashes.set(pkg.name, h);
+            onChange();
+          } else {
+            hashes.set(pkg.name, h);
+          }
+        }
+      })();
+    }, 1000);
+    console.log(dim("Watching for changes (polling)… (Ctrl+C to stop)"));
+  };
+
+  for (const pkg of pkgs) {
+    try {
+      const w = watch(pkg.dir, { recursive: true }, (_event, filename) => {
+        if (filename) {
+          const rel = filename.replaceAll("\\", "/");
+          if (isIgnored(pkg, rel)) return;
+        }
+        onChange();
+      });
+      w.on("error", startPolling);
+      watchers.push(w);
+    } catch {
+      startPolling();
+      break;
+    }
+  }
+  if (!polling) console.log(dim("Watching for changes… (Ctrl+C to stop)"));
+
+  return new Promise<never>(() => {});
+}
+
+export async function runCommand(opts: RunOptions): Promise<number> {
+  const ws = await loadWorkspace(opts.cwd);
+  const plan = buildPlan(ws, opts);
+  validatePlan(ws, opts, plan);
+
+  const cache = new RunCache(
+    opts.cacheDir ??
+      process.env.BMW_CACHE_DIR ??
+      join(ws.rootDir, "node_modules", ".cache", "bmw", "run"),
+  );
+  const graph = buildGraph(ws.packages);
+
+  if (opts.dryRun) {
+    const infos = await withCacheInfo(ws, graph, plan, opts, cache);
+    console.log(`${bold(`Plan for "${opts.script}":`)}`);
+    console.log(formatPlan(infos, opts.script));
+    return 0;
+  }
+
+  const code = await executePlan(ws, graph, plan, opts, cache);
+  if (!opts.watch) return code;
+  return startWatch(ws, graph, plan, opts, cache);
 }

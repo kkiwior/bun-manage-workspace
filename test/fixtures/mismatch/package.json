@@ -1,0 +1,5 @@
+{
+  "name": "mismatch-root",
+  "private": true,
+  "workspaces": ["packages/*"]
+}

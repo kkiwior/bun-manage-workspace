@@ -42,14 +42,17 @@ ${section("bmw run")}
   ${flag("--parallel")}, ${flag("-p")}    run everything at once, without waiting for deps
   ${flag("--no-cache")}, ${flag("-C")}    skip cache reads (entries are still refreshed)
   ${flag("--dry-run")}, ${flag("-n")}     print the plan without executing (shows cache hits)
+  ${flag("--watch")}, ${flag("-w")}       re-run the plan whenever a package in it changes
 
   Selectors (${flag("--to")}/${flag("--from")}/${flag("--only")}/${flag("--deps")}) work from any cwd, accept a
   package name or a path (relative or absolute), and can be
   repeated to union several packages.
 
 ${section("bmw update")}
-  ${dim("(default)")}        bump within existing ranges (^, ~), interactive picker
-  ${flag("--latest")}        allow major version jumps
+  ${dim("(default)")}        bump within the current major, interactive picker
+                   (press ${flag("p")} / ${flag("m")} / ${flag("l")} in the picker to switch between
+                   patch-only, within-major and latest)
+  ${flag("--level")} <lvl>   non-interactive bump level: patch, minor or latest
   ${flag("--all")}           non-interactive, update everything (automatic outside TTY)
   ${flag("--registry")} <url>  override the default npm registry
                    (scoped/default registries from bunfig.toml and .npmrc
@@ -63,7 +66,7 @@ interface Parsed {
   values: Record<string, string[]>;
 }
 
-const VALUE_FLAGS = new Set(["to", "from", "only", "registry"]);
+const VALUE_FLAGS = new Set(["to", "from", "only", "registry", "level"]);
 const OPTIONAL_VALUE_FLAGS = new Set(["deps"]);
 const SHORT_VALUE: Record<string, string> = { t: "to", f: "from", o: "only", d: "deps" };
 const SHORT_BOOL: Record<string, string> = {
@@ -72,6 +75,7 @@ const SHORT_BOOL: Record<string, string> = {
   D: "dependents",
   n: "dry-run",
   C: "no-cache",
+  w: "watch",
   h: "help",
   v: "version",
 };
@@ -164,7 +168,8 @@ async function main(): Promise<number> {
         all: flags.all === true,
         noDeps: flags["no-deps"] === true,
         noCache: flags["no-cache"] === true,
-        parallel: flags.parallel === true || flags.p === true,
+        parallel: flags.parallel === true,
+        watch: flags.watch === true,
         dryRun: flags["dry-run"] === true,
         to: values.to,
         from: values.from,
@@ -173,13 +178,19 @@ async function main(): Promise<number> {
         depsCwd: flags.deps === true,
       });
     }
-    case "update":
+    case "update": {
+      const level = values.level?.at(-1);
+      if (level !== undefined && level !== "patch" && level !== "minor" && level !== "latest") {
+        fail(`invalid --level "${level}" (expected patch, minor or latest)`);
+        return 1;
+      }
       return updateCommand({
         cwd,
-        latest: flags.latest === true,
+        level,
         all: flags.all === true,
         registry: values.registry?.at(-1),
       });
+    }
     case "graph":
       return graphCommand(cwd, flags.all === true);
     case "cache":

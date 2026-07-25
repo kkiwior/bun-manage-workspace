@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { createState, reduce, selectedItems } from "../src/tui/multiselect-core.ts";
+import { createState, reduce, replaceItems, selectedItems } from "../src/tui/multiselect-core.ts";
 
 describe("multiselect-core", () => {
   test("an empty item set throws", () => {
@@ -52,5 +52,27 @@ describe("multiselect-core", () => {
     const s2 = reduce(s1, "toggle");
     expect(s1.checked).toEqual([false, false]);
     expect(s2.checked).toEqual([true, false]);
+  });
+
+  test("replaceItems keeps checked entries matched by key", () => {
+    let s = createState(["a", "b", "c"]);
+    s = reduce(s, "toggle"); // check "a"
+    s = reduce(reduce(s, "down"), "down");
+    s = reduce(s, "toggle"); // check "c"
+    const next = replaceItems(s, ["c", "a", "d"], (x) => x);
+    expect(next.items).toEqual(["c", "a", "d"]);
+    expect(next.checked).toEqual([true, true, false]);
+    expect(selectedItems(next)).toEqual(["c", "a"]);
+  });
+
+  test("replaceItems clamps the cursor into the new range", () => {
+    let s = createState(["a", "b", "c"]);
+    s = reduce(reduce(s, "down"), "down"); // cursor on "c"
+    const next = replaceItems(s, ["a"], (x) => x);
+    expect(next.cursor).toBe(0);
+  });
+
+  test("replaceItems throws on an empty item set", () => {
+    expect(() => replaceItems(createState(["a"]), [], (x) => x)).toThrow();
   });
 });

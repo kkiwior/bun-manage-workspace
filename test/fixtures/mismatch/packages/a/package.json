@@ -1,0 +1,10 @@
+{
+  "name": "@mm/a",
+  "version": "1.0.0",
+  "dependencies": {
+    "@mm/b": "workspace:2.0.0"
+  },
+  "scripts": {
+    "build": "bun -e \"0\""
+  }
+}

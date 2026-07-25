@@ -1,14 +1,22 @@
 import { loadWorkspace } from "../workspace.ts";
-import { readCatalogs, applyUpdates, DEFAULT_CATALOG } from "../catalog.ts";
-import { fetchMetadata, computeCandidate, type UpdateCandidate, type FetchLike } from "../registry.ts";
+import { readCatalogs, applyUpdates, DEFAULT_CATALOG, type CatalogEntry } from "../catalog.ts";
+import {
+  fetchMetadata,
+  fetchMetadataBun,
+  computeCandidate,
+  type BumpLevel,
+  type UpdateCandidate,
+  type FetchLike,
+  type PackageMetadata,
+} from "../registry.ts";
 import { loadRegistryConfig, resolveRegistry } from "../registry-config.ts";
-import { multiselect } from "../tui/multiselect.ts";
+import { multiselect, type MultiselectItem } from "../tui/multiselect.ts";
 import { accent, bold, dim, green, sym, yellow } from "../tui/style.ts";
 import type { BumpKind } from "../semver-lite.ts";
 
 export interface UpdateOptions {
   cwd: string;
-  latest?: boolean;
+  level?: BumpLevel;
   all?: boolean;
   registry?: string;
 }
@@ -44,6 +52,8 @@ function formatLabels(candidates: UpdateCandidate[]): string[] {
   });
 }
 
+const LEVEL_KEYS: Record<string, BumpLevel> = { p: "patch", m: "minor", l: "latest" };
+
 async function pooled<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
@@ -74,42 +84,71 @@ export async function updateCommand(
   }
 
   console.log(dim(`Checking ${entries.length} catalog dependencies…`));
-  const candidates = (
+  const fetched = (
     await pooled(entries, 8, async (entry) => {
       try {
-        const registry = resolveRegistry(entry.name, registryConfig);
-        const meta = await fetchMetadata(entry.name, deps.fetchImpl ?? fetch, registry.url, registry.token);
+        let meta;
+        if (deps.fetchImpl) {
+          const registry = resolveRegistry(entry.name, registryConfig);
+          meta = await fetchMetadata(entry.name, deps.fetchImpl, registry.url, registry.token);
+        } else {
+          meta = await fetchMetadataBun(entry.name, { registry: opts.registry, cwd: ws.rootDir });
+        }
         if (!meta) {
           console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — not found in the registry`);
           return null;
         }
-        const candidate = computeCandidate(entry.catalog, entry.name, entry.spec, meta, {
-          latest: opts.latest ?? false,
-        });
-        if (candidate) candidate.container = entry.container;
-        return candidate;
+        return { entry, meta };
       } catch (e) {
         console.error(`${yellow(sym.warn)} bmw: skipped ${accent(entry.name)} — ${(e as Error).message}`);
         return null;
       }
     })
-  ).filter((c): c is UpdateCandidate => c !== null);
+  ).filter((x): x is { entry: CatalogEntry; meta: PackageMetadata } => x !== null);
+
+  const candidatesFor = (level: BumpLevel): UpdateCandidate[] =>
+    fetched.flatMap(({ entry, meta }) => {
+      const candidate = computeCandidate(entry.catalog, entry.name, entry.spec, meta, { level });
+      if (!candidate) return [];
+      candidate.container = entry.container;
+      return [candidate];
+    });
+
+  let level: BumpLevel = opts.level ?? "minor";
+  const candidates = candidatesFor(level);
 
   if (candidates.length === 0) {
     console.log(`${green(sym.ok)} All catalog dependencies are up to date.`);
     return 0;
   }
 
-  const labels = formatLabels(candidates);
+  const toItems = (cs: UpdateCandidate[]): MultiselectItem<UpdateCandidate>[] =>
+    formatLabels(cs).map((label, i) => ({ label, value: cs[i]! }));
+
   let selected: UpdateCandidate[];
   if (opts.all || !process.stdin.isTTY) {
     selected = candidates;
     console.log(bold("To update:"));
-    for (const l of labels) console.log(`  ${l}`);
+    for (const l of formatLabels(candidates)) console.log(`  ${l}`);
   } else {
     const picked = await multiselect(
-      "Select dependencies to bump",
-      candidates.map((c, i) => ({ label: labels[i]!, value: c })),
+      () => `Select dependencies to bump ${dim(`(level: ${level})`)}`,
+      toItems(candidates),
+      {
+        footer: "↑/↓ move · space select · a all · p/m/l patch/minor/latest · enter confirm · esc cancel",
+        onKey: (key, handle) => {
+          const next = LEVEL_KEYS[key];
+          if (!next || next === level) return false;
+          const nextCandidates = candidatesFor(next);
+          if (nextCandidates.length === 0) return true;
+          level = next;
+          handle.setItems(
+            toItems(nextCandidates),
+            (item) => `${item.value.catalog}${item.value.name}`,
+          );
+          return true;
+        },
+      },
     );
     if (picked === null) {
       console.log(dim("Cancelled."));

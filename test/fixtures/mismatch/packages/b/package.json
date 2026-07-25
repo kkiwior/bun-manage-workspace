@@ -1,0 +1,7 @@
+{
+  "name": "@mm/b",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "bun -e \"0\""
+  }
+}

@@ -12,6 +12,8 @@ const IGNORE_DIRS = new Set([
   "coverage",
 ]);
 
+export const CACHE_IGNORE_DIRS: ReadonlySet<string> = IGNORE_DIRS;
+
 export async function loadIgnorePatterns(rootDir: string, pkgDir: string): Promise<string[]> {
   const patterns: string[] = [];
   for (const dir of [rootDir, pkgDir]) {

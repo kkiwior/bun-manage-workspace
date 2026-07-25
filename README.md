@@ -1,46 +1,54 @@
 # bun-manage-workspace
 
-A CLI for managing [bun](https://bun.sh) workspaces — filling the gaps in bun's
-native workspace support. Zero runtime dependencies, bun-only.
+A friendly CLI for managing [bun](https://bun.sh) workspaces — it fills the gaps
+in bun's native workspace support. Zero runtime dependencies, bun-only.
 
-Available as both `bun-manage-workspace` and the short alias `bmw`.
+Install it as `bun-manage-workspace`, call it as `bmw`.
 
-## Why
+## What it does
 
-Bun's workspace tooling is limited:
+- **`bmw run`** — run a script across your workspace, in dependency order, with
+  caching. Need to build every workspace dependency of the app you're working
+  on before building the app itself? That's the one-liner bun doesn't have.
+- **`bmw update`** — interactively update your **catalogs** (`catalog` /
+  `catalogs` in the root `package.json`), which `bun update --interactive`
+  doesn't touch.
+- Plus small helpers: `bmw graph`, `bmw why`, and `bmw cache`.
 
-- `bun update --interactive` does not touch **catalogs** (`catalog` / `catalogs`
-  in the root `package.json`) — `bmw update` does.
-- There is no built-in way to run a script across a dependency subtree — e.g.
-  build every workspace dependency of the app you're working on before building
-  the app itself — `bmw run` does exactly that, with caching.
-
-## Installation
+## Getting started
 
 ```sh
 bun install -g bun-manage-workspace
 ```
 
-or run it without installing:
+Or skip the install and run it directly:
 
 ```sh
-bunx bun-manage-workspace <command>
 bunx bmw <command>
 ```
 
-Requires bun. Works inside any repository whose root `package.json` declares
-`workspaces`.
+You need bun, and a repository whose root `package.json` declares `workspaces`.
+Then, from anywhere in the workspace:
 
-## Commands
+```sh
+bmw run build        # build the current package's deps, then the package
+bmw run test --all   # run "test" everywhere
+bmw update           # pick which catalog entries to bump
+```
 
-### `bmw run <script> [flags]`
+That's the 80% use case. The rest of this README is the fine print.
 
-Runs a `package.json` script across the workspace dependency graph. By default
-**everything starts at once, but each package waits for its workspace
-dependencies to finish first** — a package's script spawns the moment all of
-its in-plan dependencies have completed, with no global wave barriers.
-If a package fails, everything that (transitively) depends on it is blocked
-(skipped) and the run aborts with its exit code.
+## `bmw run <script> [flags]`
+
+Runs a `package.json` script across the workspace dependency graph.
+
+By default, **everything starts at once, but each package waits for its
+workspace dependencies to finish first** — a package's script spawns the moment
+all of its in-plan dependencies have completed, with no global wave barriers.
+If a package fails, everything that (transitively) depends on it is skipped
+and the run aborts with that exit code.
+
+### What gets run?
 
 | Mode | What runs |
 | --- | --- |
@@ -56,80 +64,98 @@ If a package fails, everything that (transitively) depends on it is blocked
 | `--parallel`, `-p` | run everything at once, without waiting for dependencies |
 | `--no-cache`, `-C` | skip cache reads (entries are still refreshed) |
 | `--dry-run`, `-n` | print the plan without executing (shows cache hits) |
+| `--watch`, `-w` | re-run the plan whenever a package in it changes |
 
 Selectors accept a package name **or a path** (relative to cwd or absolute):
 `bmw run build --to packages/api` works the same as `--to @acme/api`.
-Values also work attached (`-t@acme/api`, `-t=@acme/api`) and boolean short
+Values also work attached (`-t@acme/api`, `-t=@acme/api`), and boolean short
 flags cluster (`-an` = `--all --dry-run`).
 
 Repeated selectors union: `bmw run build --to @acme/api --to @acme/web` builds
 both apps and everything they need.
 
 Packages without the script are skipped with a note. In the default
-cwd-relative mode the script must exist in the cwd package.
+cwd-relative mode, the script must exist in the cwd package.
 
 ```sh
 bmw run build                  # build deps, then the current package
 bmw run build --dependents     # ...and everything that depends on it
 bmw run test --all             # run "test" across the whole workspace
-bmw run build --dry-run        # show the plan
+bmw run build --dry-run        # show the plan without executing
 ```
 
-#### Cache
+### Watch mode
 
-Results are cached in `<root>/node_modules/.cache/bmw/run/`. The cache key is
-the script name + a hash of the package's files + the content keys of its
-workspace dependencies, so a change in a dependency invalidates its dependents
-automatically. Cache hits are skipped: `▸ @acme/core — unchanged (cache), skipped`.
+`bmw run build --watch` runs the plan once, then watches every package in it.
+On any change (respecting the same ignore rules as the cache: `node_modules`,
+`dist`, `.bmwignore`, …) it re-runs the plan — and thanks to the cache, only
+the changed packages and their dependents actually rebuild. Changes arriving
+mid-run are coalesced into a single follow-up run. Uses native file watching,
+with a polling fallback on platforms without recursive watches.
+
+### Caching
+
+Results are cached in `<root>/node_modules/.cache/bmw/run/`. The cache key
+combines the script name, a hash of the package's files, and the content keys
+of its workspace dependencies — so changing a dependency automatically
+invalidates its dependents. Cache hits are skipped:
+
+```
+▸ @acme/core — unchanged (cache), skipped
+```
 
 Hashed files exclude `node_modules`, `.git`, `dist`, `build`, `out`, `.next`,
-`coverage` and friends. Add custom ignore globs (one per line, `#` comments) to
-a `.bmwignore` file in the workspace root and/or in a package directory.
-Override the cache location with the `BMW_CACHE_DIR` environment variable.
+`coverage` and friends. Want more ignores? Add globs (one per line, `#`
+comments allowed) to a `.bmwignore` file in the workspace root and/or in a
+package directory. Override the cache location with the `BMW_CACHE_DIR`
+environment variable.
 
-### `bmw update [flags]`
+## `bmw update [flags]`
 
-Interactive updater for catalog dependencies — like `bun update --interactive`,
-but for `catalog` / `catalogs` in the root `package.json`.
+An interactive updater for catalog dependencies — like
+`bun update --interactive`, but for `catalog` / `catalogs` in the root
+`package.json`.
 
-Arrow keys to move, `space` to select (nothing is selected by default), `a` to
-toggle all, `enter` to confirm, `esc` to cancel. Entries are grouped with
-aligned columns and colored by bump kind (major red, minor cyan, patch green,
-prerelease yellow).
+Use the arrow keys to move, `space` to select (nothing is selected by
+default), `a` to toggle all, `enter` to confirm, `esc` to cancel. Entries are
+grouped with aligned columns and colored by bump kind (major red, minor cyan,
+patch green, prerelease yellow).
+
+The bump level is switched live in the picker: `p` shows only patch bumps
+(same `major.minor`), `m` stays within the current major (the default), `l`
+offers the latest version including major jumps. Selections are preserved
+when switching levels.
 
 | Flag | Effect |
 | --- | --- |
-| default | bump within existing ranges (`^`, `~`), interactive picker |
-| `--latest` | allow major version jumps |
+| default | bump within the current major, interactive picker (`p`/`m`/`l` switch the level) |
+| `--level <lvl>` | bump level for non-interactive runs: `patch`, `minor` or `latest` (default `minor`) |
 | `--all` | non-interactive, update everything (automatic outside a TTY) |
 | `--registry <url>` | override the default npm registry |
 
-Custom registries are respected automatically, from lowest to highest
-precedence: the global `~/.bunfig.toml`, the user-level `~/.npmrc`, the
-project `.npmrc` (`registry=`, `@scope:registry=`, `//host/:_authToken=`) and
-the project `bunfig.toml` (`[install] registry`, `[install.scopes]`) in the
-workspace root. Scoped registries apply to matching `@scope` packages; bearer
-tokens are sent when configured.
+Custom registries (e.g. Verdaccio) are handled by bun itself — metadata is
+fetched via `bun info`, so the same `bunfig.toml` / `.npmrc` configuration
+that `bun install` uses (scoped registries, auth tokens) applies here too.
 
-Only the root `package.json` is modified; formatting (indentation, trailing
-newline, key order) is preserved. Run `bun install` afterwards to update the
-lockfile.
+Only the root `package.json` is modified, and its formatting (indentation,
+trailing newline, key order) is preserved. Run `bun install` afterwards to
+update the lockfile.
 
-### `bmw cache [clean]`
+## `bmw cache [clean]`
 
-Shows the cache location, entry count and size. `bmw cache clean` removes all
+Shows the cache location, entry count, and size. `bmw cache clean` removes all
 cached run results — the next `bmw run` rebuilds everything from scratch.
 Respects `BMW_CACHE_DIR`.
 
-### `bmw graph [--all]`
+## `bmw graph [--all]`
 
-Prints the workspace dependency tree from the cwd package, or every tree in the
-workspace with `--all`. Cycles and already-shown packages are marked.
+Prints the workspace dependency tree from the cwd package — or every tree in
+the workspace with `--all`. Cycles and already-shown packages are marked.
 
-### `bmw why <package>`
+## `bmw why <package>`
 
-Shows the reverse dependency chains leading to `<package>` — who depends on it
-and through what.
+Shows the reverse dependency chains leading to `<package>` — who depends on
+it, and through what.
 
 ```sh
 bmw why @acme/core
@@ -141,11 +167,11 @@ bmw why @acme/core
 ## Workspace linking rules
 
 A dependency on another workspace package links (joins the graph) when its
-specifier is `workspace:*` / `workspace:^` / `workspace:~` / `workspace:<range>`
-or a plain semver range satisfied by the local version. `catalog:` references
-and unsatisfied ranges are treated as external (registry) dependencies.
-A `workspace:` specifier that doesn't match the local version is a
-configuration error and aborts with a clear message.
+specifier is `workspace:*` / `workspace:^` / `workspace:~` /
+`workspace:<range>`, or a plain semver range satisfied by the local version.
+`catalog:` references and unsatisfied ranges are treated as external
+(registry) dependencies. A `workspace:` specifier that doesn't match the local
+version is a configuration error and aborts with a clear message.
 
 ## Development
 
@@ -159,7 +185,7 @@ bun run src/cli.ts --help
 
 ## Publishing
 
-Publishing is handled by GitHub Actions via npm 
+Publishing is handled by GitHub Actions via npm.
 
 ## License
 

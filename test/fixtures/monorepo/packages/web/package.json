@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "bun ../../build.js",
+    "buildfail": "bun ../../build.js",
     "buildslow": "bun ../../slow.js"
   }
 }

@@ -19,10 +19,15 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-async function bmw(args: string[], cwd: string) {
+async function bmw(args: string[], cwd: string, extraEnv: Record<string, string> = {}) {
   const proc = Bun.spawn(["bun", "run", CLI, ...args], {
     cwd,
-    env: { ...process.env, BMW_FIXTURE_LOG: logPath, BMW_CACHE_DIR: join(tmp, "cache") },
+    env: {
+      ...process.env,
+      BMW_FIXTURE_LOG: logPath,
+      BMW_CACHE_DIR: join(tmp, "cache"),
+      ...extraEnv,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -37,6 +42,14 @@ async function bmw(args: string[], cwd: string) {
 function logLines(): string[] {
   if (!existsSync(logPath)) return [];
   return readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
+}
+
+async function waitFor(cond: () => boolean, ms = 20000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("waitFor timeout");
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
 function expectWaveOrder(actual: string[], waves: string[][]): void {
@@ -112,10 +125,10 @@ describe("bmw run — integration on the monorepo fixture", () => {
     expect(r.stderr).toContain("aborted");
   }, 30000);
 
-  test("dependents of a failed package are blocked, not run", async () => {
+  test("dependents of a failed package are blocked, unrelated branches still run", async () => {
     const r = await bmw(["run", "buildfail", "--all"], MONOREPO);
     expect(r.code).toBe(1);
-    expect(logLines()).toEqual([]); // afterfail never ran
+    expect(logLines()).toEqual(["web"]);
     expect(r.stdout).toContain("@fx/afterfail — skipped (dependency failed)");
   }, 30000);
 
@@ -399,5 +412,79 @@ describe("bmw cache", () => {
     const r = await bmw(["cache", "nuke"], MONOREPO);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("unknown cache subcommand");
+  }, 30000);
+});
+
+describe("bmw run — watch", () => {
+  test("--watch re-runs the plan when a package changes", async () => {
+    const utilsTouch = join(MONOREPO, "packages", "utils", ".bmw-touch");
+    const proc = Bun.spawn(["bun", "run", CLI, "run", "build", "--watch"], {
+      cwd: pkgDir("app"),
+      env: { ...process.env, BMW_FIXTURE_LOG: logPath, BMW_CACHE_DIR: join(tmp, "cache") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    void new Response(proc.stdout).text();
+    void new Response(proc.stderr).text();
+    try {
+      await waitFor(() => logLines().length === 3, 60000);
+      writeFileSync(utilsTouch, "change");
+      await waitFor(() => logLines().length === 5, 60000);
+      expect(logLines()).toEqual(["core", "utils", "app", "utils", "app"]);
+    } finally {
+      proc.kill();
+      await proc.exited;
+      rmSync(utilsTouch, { force: true });
+    }
+  }, 150000);
+});
+
+describe("bmw run — graph errors and root script", () => {
+  const CYCLE = join(import.meta.dir, "fixtures", "cycle");
+  const MISMATCH = join(import.meta.dir, "fixtures", "mismatch");
+  const ROOTSCRIPT = join(import.meta.dir, "fixtures", "rootscript");
+
+  test("a dependency cycle aborts with a readable error", async () => {
+    const r = await bmw(["run", "build"], join(CYCLE, "packages", "a"), {
+      BMW_CACHE_DIR: join(tmp, "cache"),
+    });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("Dependency cycle");
+  }, 30000);
+
+  test("an unsatisfied workspace: range aborts with a readable error", async () => {
+    const r = await bmw(["run", "build"], join(MISMATCH, "packages", "a"), {
+      BMW_CACHE_DIR: join(tmp, "cache"),
+    });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("Unsatisfied workspace ranges");
+    expect(r.stderr).toContain("@mm/a -> @mm/b");
+  }, 30000);
+
+  test("root with its own script runs last in root mode", async () => {
+    const r = await bmw(["run", "build"], ROOTSCRIPT, {
+      BMW_FIXTURE_LOG: logPath,
+      BMW_CACHE_DIR: join(tmp, "cache"),
+    });
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["one", "rootscript"]);
+  }, 30000);
+
+  test("--all from a package also runs the root script last", async () => {
+    const r = await bmw(["run", "build", "--all"], join(ROOTSCRIPT, "packages", "one"), {
+      BMW_FIXTURE_LOG: logPath,
+      BMW_CACHE_DIR: join(tmp, "cache"),
+    });
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["one", "rootscript"]);
+  }, 30000);
+
+  test("--no-deps at the root runs only the root script", async () => {
+    const r = await bmw(["run", "build", "--no-deps"], ROOTSCRIPT, {
+      BMW_FIXTURE_LOG: logPath,
+      BMW_CACHE_DIR: join(tmp, "cache"),
+    });
+    expect(r.code).toBe(0);
+    expect(logLines()).toEqual(["rootscript"]);
   }, 30000);
 });

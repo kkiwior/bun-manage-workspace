@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { fetchMetadata, computeCandidate, REGISTRY_URL } from "../src/registry.ts";
+import { fetchMetadata, fetchMetadataBun, computeCandidate, REGISTRY_URL, type BunInfoRunner } from "../src/registry.ts";
 
 function metaResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -68,9 +68,51 @@ describe("fetchMetadata", () => {
 
 const META = { latest: "19.0.0", versions: Object.keys(REACT_META.versions) };
 
+describe("fetchMetadataBun", () => {
+  const okRunner =
+    (body: unknown): BunInfoRunner =>
+    async () => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+
+  test("parses the versions array from bun info", async () => {
+    const meta = await fetchMetadataBun("react", { runner: okRunner(["18.2.0", "18.3.1"]) });
+    expect(meta).toEqual({ latest: "", versions: ["18.2.0", "18.3.1"] });
+  });
+
+  test("passes the registry override to bun info", async () => {
+    let seenArgs: string[] = [];
+    await fetchMetadataBun("react", {
+      registry: "http://localhost:4873",
+      runner: async (args) => {
+        seenArgs = args;
+        return { code: 0, stdout: "[]", stderr: "" };
+      },
+    });
+    expect(seenArgs).toContain("--registry=http://localhost:4873");
+    expect(seenArgs.slice(0, 3)).toEqual(["info", "react", "versions"]);
+  });
+
+  test("404 on stderr -> null", async () => {
+    const runner: BunInfoRunner = async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "404 Not Found: https://registry.example.com/ghost",
+    });
+    expect(await fetchMetadataBun("ghost", { runner })).toBeNull();
+  });
+
+  test("other failures -> exception with the first stderr line", async () => {
+    const runner: BunInfoRunner = async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "401 Unauthorized: bad token\nmore details",
+    });
+    expect(fetchMetadataBun("x", { runner })).rejects.toThrow("401 Unauthorized: bad token");
+  });
+});
+
 describe("computeCandidate", () => {
-  test("by default bumps within the current range", () => {
-    const c = computeCandidate("", "react", "^18.2.0", META, { latest: false });
+  test("minor level bumps within the current major", () => {
+    const c = computeCandidate("", "react", "^18.2.0", META, { level: "minor" });
     expect(c).toMatchObject({
       currentVersion: "18.2.0",
       newVersion: "18.3.1",
@@ -79,41 +121,51 @@ describe("computeCandidate", () => {
     });
   });
 
-  test("--latest jumps majors", () => {
-    const c = computeCandidate("", "react", "^18.2.0", META, { latest: true });
+  test("patch level bumps only within the current minor", () => {
+    const meta = { latest: "18.3.1", versions: ["18.2.0", "18.2.5", "18.3.1", "19.0.0"] };
+    const c = computeCandidate("", "react", "^18.2.0", meta, { level: "patch" });
+    expect(c).toMatchObject({ newVersion: "18.2.5", newSpec: "^18.2.5", kind: "patch" });
+  });
+
+  test("latest level jumps majors", () => {
+    const c = computeCandidate("", "react", "^18.2.0", META, { level: "latest" });
     expect(c).toMatchObject({ newVersion: "19.0.0", newSpec: "^19.0.0", kind: "major" });
   });
 
   test("skips prereleases when the current version is stable", () => {
     const meta = { latest: "1.3.0-beta.1", versions: ["1.2.0", "1.3.0-beta.1"] };
-    const c = computeCandidate("", "x", "^1.2.0", meta, { latest: true });
+    const c = computeCandidate("", "x", "^1.2.0", meta, { level: "latest" });
     expect(c).toBeNull();
   });
 
   test("allows prereleases when the current version is a prerelease", () => {
     const meta = { latest: "1.3.0-beta.2", versions: ["1.3.0-beta.1", "1.3.0-beta.2"] };
-    const c = computeCandidate("", "x", "^1.3.0-beta.1", meta, { latest: false });
+    const c = computeCandidate("", "x", "^1.3.0-beta.1", meta, { level: "minor" });
     expect(c).toMatchObject({ newVersion: "1.3.0-beta.2", kind: "prerelease" });
   });
 
-  test("tilde keeps the operator and only bumps patches", () => {
+  test("keeps the tilde operator at every level", () => {
     const meta = { latest: "18.3.1", versions: ["18.2.0", "18.2.5", "18.3.1"] };
-    const c = computeCandidate("", "react", "~18.2.0", meta, { latest: false });
-    expect(c).toMatchObject({ newSpec: "~18.2.5", kind: "patch" });
+    const patch = computeCandidate("", "react", "~18.2.0", meta, { level: "patch" });
+    expect(patch).toMatchObject({ newSpec: "~18.2.5", kind: "patch" });
+    const minor = computeCandidate("", "react", "~18.2.0", meta, { level: "minor" });
+    expect(minor).toMatchObject({ newSpec: "~18.3.1", kind: "minor" });
   });
 
-  test("pinned version: no candidate without --latest, bumped with --latest", () => {
-    expect(computeCandidate("", "react", "18.2.0", META, { latest: false })).toBeNull();
-    const c = computeCandidate("", "react", "18.2.0", META, { latest: true });
-    expect(c).toMatchObject({ newVersion: "19.0.0", newSpec: "19.0.0" });
+  test("pinned version: null at patch level, bumped at minor and latest", () => {
+    expect(computeCandidate("", "react", "18.2.0", META, { level: "patch" })).toBeNull();
+    const minor = computeCandidate("", "react", "18.2.0", META, { level: "minor" });
+    expect(minor).toMatchObject({ newVersion: "18.3.1", newSpec: "18.3.1" });
+    const latest = computeCandidate("", "react", "18.2.0", META, { level: "latest" });
+    expect(latest).toMatchObject({ newVersion: "19.0.0", newSpec: "19.0.0" });
   });
 
   test("already up to date -> null", () => {
-    expect(computeCandidate("", "react", "^18.3.1", META, { latest: false })).toBeNull();
+    expect(computeCandidate("", "react", "^18.3.1", META, { level: "minor" })).toBeNull();
   });
 
   test("unsupported range and star -> null", () => {
-    expect(computeCandidate("", "react", ">=18.0.0", META, { latest: false })).toBeNull();
-    expect(computeCandidate("", "react", "*", META, { latest: false })).toBeNull();
+    expect(computeCandidate("", "react", ">=18.0.0", META, { level: "minor" })).toBeNull();
+    expect(computeCandidate("", "react", "*", META, { level: "minor" })).toBeNull();
   });
 });

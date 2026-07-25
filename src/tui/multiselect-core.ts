@@ -36,3 +36,21 @@ export function reduce<T>(
 export function selectedItems<T>(state: MultiselectState<T>): T[] {
   return state.items.filter((_, i) => state.checked[i]);
 }
+
+/**
+ * Swaps the item list (e.g. after a filter change), preserving checked
+ * entries by key and clamping the cursor.
+ */
+export function replaceItems<T>(
+  state: MultiselectState<T>,
+  items: T[],
+  keyOf: (item: T) => string,
+): MultiselectState<T> {
+  if (items.length === 0) throw new Error("Multiselect requires at least one item");
+  const selected = new Set(state.items.filter((_, i) => state.checked[i]).map(keyOf));
+  return {
+    items,
+    cursor: Math.min(state.cursor, items.length - 1),
+    checked: items.map((i) => selected.has(keyOf(i))),
+  };
+}

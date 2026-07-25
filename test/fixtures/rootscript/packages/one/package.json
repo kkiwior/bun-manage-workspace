@@ -1,0 +1,7 @@
+{
+  "name": "@rs/one",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "bun ../../build.js"
+  }
+}

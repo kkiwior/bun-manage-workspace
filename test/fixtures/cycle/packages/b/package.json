@@ -1,0 +1,10 @@
+{
+  "name": "@cy/b",
+  "version": "1.0.0",
+  "dependencies": {
+    "@cy/c": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun -e \"0\""
+  }
+}
