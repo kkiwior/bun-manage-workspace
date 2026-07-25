@@ -1,3 +1,10 @@
+## [0.4.2](https://github.com/kkiwior/bun-manage-workspace/compare/v0.4.1...v0.4.2) (2026-07-25)
+
+
+### Performance Improvements
+
+* perf improvements ([2fee7d2](https://github.com/kkiwior/bun-manage-workspace/commit/2fee7d299e3c822b8b361d94c2ae6ac56c06b113))
+
 ## [0.4.1](https://github.com/kkiwior/bun-manage-workspace/compare/v0.4.0...v0.4.1) (2026-07-25)
 
 
